@@ -1,0 +1,820 @@
+name: Build Obfuscated (O-MVLL)
+
+# Run manually from the Actions tab, or on every push to main/master.
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+
+env:
+  # O-MVLL moved to NDK r29 starting with v1.9.0 — the old r26d-targeted
+  # releases (v1.8.0 and earlier) are no longer published anywhere
+  # downloadable (confirmed: GitHub Releases has tags but no attached
+  # binaries for them, and the project's own experimental-build index
+  # only carries v1.10.0+ builds). So this now tracks current O-MVLL.
+  NDK_VERSION: r29
+
+permissions:
+  contents: write
+  issues: write
+
+jobs:
+  # ===================================================================
+  # Builds a PRIVATE, renamed OpenSSL 3.x libcrypto.a for android-arm64,
+  # used ONLY for Ed448 verification. The project's existing bundled
+  # OpenSSL (jni/include/external/openssl-android-arm64-v8a) is 1.1.0c
+  # from 2016 — Ed25519/Ed448 EVP support didn't exist until 1.1.1
+  # (2018), confirmed absent (no NID_ED448 in its headers). Can't just
+  # swap it for a newer one: curl-android was built against that exact
+  # 1.1.0c ABI, and every symbol (EVP_PKEY_free, BIO_new, …) has the
+  # SAME name in any OpenSSL version, so linking two versions statically
+  # in one binary is a "duplicate symbol" linker error. Fix: rename every
+  # global symbol in the NEW library with a kdoss3_ prefix via objcopy,
+  # and ship a matching #define header so our own code's calls get
+  # rewritten to the prefixed names at OUR compile time too. Zero chance
+  # of collision with the old library either side.
+  # ===================================================================
+  build-ed448-lib:
+    runs-on: ubuntu-24.04
+    outputs:
+      built: ${{ steps.build.outcome }}
+    steps:
+      - name: Set up Android NDK ${{ env.NDK_VERSION }}
+        id: ndk
+        uses: nttld/setup-ndk@v1
+        with:
+          ndk-version: ${{ env.NDK_VERSION }}
+          add-to-path: true
+
+      - name: Clone OpenSSL (pinned release)
+        run: |
+          set -e
+          git clone --depth 1 --branch openssl-3.3.2 https://github.com/openssl/openssl /tmp/openssl-src
+
+      - name: Configure + build libcrypto for android-arm64
+        id: build
+        run: |
+          set -e
+          NDK="${{ steps.ndk.outputs.ndk-path }}"
+          export ANDROID_NDK_ROOT="$NDK"
+          export PATH="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH"
+          cd /tmp/openssl-src
+          ./Configure android-arm64 -D__ANDROID_API__=28 \
+            no-shared no-tests no-apps no-engine no-deprecated
+          make -j"$(nproc)" build_libs
+          ls -la libcrypto.a
+          file libcrypto.a
+
+      - name: Rename every global symbol (kdoss3_ prefix)
+        run: |
+          set -e
+          NDK="${{ steps.ndk.outputs.ndk-path }}"
+          OBJCOPY="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-objcopy"
+          AR="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar"
+          NM="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm"
+          cd /tmp/openssl-src
+
+          mkdir -p /tmp/objs && cd /tmp/objs
+          "$AR" x /tmp/openssl-src/libcrypto.a
+
+          # Collect every globally-DEFINED symbol across all objects (T/D/B/R/W,
+          # uppercase = defined&external in nm's output), unique, non-empty.
+          "$NM" --defined-only -g *.o 2>/dev/null \
+            | awk '{print $3}' | sort -u | grep -v '^$' > /tmp/syms.txt
+          wc -l /tmp/syms.txt
+
+          # objcopy redefine-syms file: "<old> <new>" per line.
+          awk '{print $1, "kdoss3_" $1}' /tmp/syms.txt > /tmp/redefine.txt
+
+          for o in *.o; do
+            "$OBJCOPY" --redefine-syms=/tmp/redefine.txt "$o"
+          done
+
+          "$AR" rcs /tmp/libcrypto_kdoss3.a *.o
+          "$NM" --defined-only -g /tmp/libcrypto_kdoss3.a | grep -c kdoss3_ || true
+
+          # #define <old> kdoss3_<old>  — included BEFORE any <openssl/*.h>
+          # in our own code, so our calls to e.g. EVP_PKEY_new() resolve to
+          # kdoss3_EVP_PKEY_new() and match the renamed archive.
+          awk '{print "#define " $1 " kdoss3_" $1}' /tmp/syms.txt > /tmp/kd_ossl_rename.h
+
+      - name: Package headers + renamed lib
+        run: |
+          set -e
+          mkdir -p /tmp/ed448lib/include
+          cp -r /tmp/openssl-src/include/openssl /tmp/ed448lib/include/openssl
+          cp /tmp/libcrypto_kdoss3.a /tmp/ed448lib/libcrypto_kdoss3.a
+          cp /tmp/kd_ossl_rename.h /tmp/ed448lib/kd_ossl_rename.h
+          cd /tmp/ed448lib && tar czf /tmp/ed448lib.tar.gz .
+          ls -la /tmp/ed448lib.tar.gz
+
+      - name: Upload (consumed by the main build job)
+        uses: actions/upload-artifact@v4
+        with:
+          name: ed448lib
+          path: /tmp/ed448lib.tar.gz
+          if-no-files-found: error
+
+  # ===================================================================
+  # ML-DSA-65 (FIPS 204, post-quantum) — THIRD, independent hybrid
+  # signature leg. Cross-compiles liboqs for android-arm64 (client-side
+  # verification only — the client never holds or needs a private key).
+  # liboqs' OQS_* symbols don't collide with anything else in the
+  # project, so no symbol-renaming is needed here (unlike Ed448).
+  # OQS_USE_OPENSSL=OFF keeps it fully self-contained (liboqs' own
+  # portable implementations), avoiding any entanglement with the
+  # project's existing bundled OpenSSL 1.1.0c. OQS_MINIMAL_BUILD trims
+  # the build to just the one algorithm this project uses, cutting
+  # build time drastically (liboqs enables dozens of KEM+SIG algorithms
+  # by default).
+  # ===================================================================
+  build-mldsa-android-lib:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Set up Android NDK ${{ env.NDK_VERSION }}
+        id: ndk
+        uses: nttld/setup-ndk@v1
+        with:
+          ndk-version: ${{ env.NDK_VERSION }}
+          add-to-path: true
+
+      - name: Clone liboqs (pinned release)
+        run: |
+          set -e
+          git clone --depth 1 --branch 0.12.0 https://github.com/open-quantum-safe/liboqs /tmp/liboqs-src
+
+      - name: Configure + build for android-arm64
+        run: |
+          set -e
+          NDK="${{ steps.ndk.outputs.ndk-path }}"
+          cmake -S /tmp/liboqs-src -B /tmp/liboqs-build-android \
+            -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-28 \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_SHARED_LIBS=OFF \
+            -DOQS_USE_OPENSSL=OFF \
+            -DOQS_BUILD_ONLY_LIB=ON \
+            -DOQS_MINIMAL_BUILD="SIG_ml_dsa_65" \
+            -DCMAKE_INSTALL_PREFIX=/tmp/liboqs-install-android
+          cmake --build /tmp/liboqs-build-android -j"$(nproc)"
+          cmake --install /tmp/liboqs-build-android
+          ls -la /tmp/liboqs-install-android/lib
+          file /tmp/liboqs-install-android/lib/liboqs.a
+
+      - name: Package for the main build job
+        run: |
+          set -e
+          mkdir -p /tmp/liboqs-android-pkg
+          cp -r /tmp/liboqs-install-android/lib /tmp/liboqs-android-pkg/lib
+          cp -r /tmp/liboqs-install-android/include /tmp/liboqs-android-pkg/include
+          cd /tmp/liboqs-android-pkg && tar czf /tmp/liboqs-android.tar.gz .
+          ls -la /tmp/liboqs-android.tar.gz
+
+      - name: Upload (consumed by the main build job)
+        uses: actions/upload-artifact@v4
+        with:
+          name: liboqs-android
+          path: /tmp/liboqs-android.tar.gz
+          if-no-files-found: error
+
+  # ===================================================================
+  # Builds kpm/inx_mem/inx_mem.c (standalone memory read/write KernelPatch
+  # module, Option 16) into inx_mem.kpm.
+  #
+  # A KPM is a relocatable ELF object, NOT a normal Android NDK build —
+  # KernelPatch's own Makefile convention (kpms/*/Makefile) needs a real
+  # TARGET_COMPILE gcc/ld pair, which NDK clang does not provide. This
+  # uses the exact same ARM GNU bare-metal toolchain KernelPatch's own CI
+  # (github.com/bmax121/KernelPatch/.github/workflows/build.yml) uses to
+  # build its own demo KPMs — confirmed by directly reading that workflow,
+  # not guessed.
+  #
+  # The KernelPatch SDK itself is fetched at a PINNED commit (not "main")
+  # via GitHub's codeload tarball, so this build can't silently break or
+  # change behavior under us when upstream changes — pinned commit
+  # d4c88d6672687456b299e4b5153c24dc979d789b, the SDK's own "version" file
+  # at that commit reads 0.13.9. The vendored userspace headers in
+  # jni/include/external/kernelpatch/ (used by jni/src/KPM/kpm_driver.h)
+  # are copied unmodified from this exact same commit, so both sides of
+  # the supercall ABI stay in sync.
+  # ===================================================================
+  build-inx-kpm:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout (for kpm/inx_mem/ sources)
+        uses: actions/checkout@v4
+
+      - name: Download ARM GNU toolchain (same one KernelPatch's own CI uses)
+        run: |
+          set -e
+          curl -fL -o /tmp/arm-gnu-toolchain.tar.xz \
+            https://armkeil.blob.core.windows.net/developer/Files/downloads/gnu/12.2.rel1/binrel/arm-gnu-toolchain-12.2.rel1-x86_64-aarch64-none-elf.tar.xz
+          mkdir -p /tmp/arm-gnu-toolchain
+          tar -Jxf /tmp/arm-gnu-toolchain.tar.xz -C /tmp/arm-gnu-toolchain --strip-components=1
+          /tmp/arm-gnu-toolchain/bin/aarch64-none-elf-gcc --version
+
+      - name: Fetch KernelPatch SDK (pinned commit)
+        run: |
+          set -e
+          curl -fL -o /tmp/kernelpatch.tar.gz \
+            https://codeload.github.com/bmax121/KernelPatch/tar.gz/d4c88d6672687456b299e4b5153c24dc979d789b
+          mkdir -p /tmp/kernelpatch-sdk
+          tar -xzf /tmp/kernelpatch.tar.gz -C /tmp/kernelpatch-sdk --strip-components=1
+          test -f /tmp/kernelpatch-sdk/kernel/Makefile
+
+      - name: Drop our inx_mem KPM into the SDK's kpms/ tree and build it
+        run: |
+          set -e
+          cp -r kpm/inx_mem /tmp/kernelpatch-sdk/kpms/inx_mem
+          export TARGET_COMPILE=/tmp/arm-gnu-toolchain/bin/aarch64-none-elf-
+          cd /tmp/kernelpatch-sdk/kpms/inx_mem
+          make
+          ls -la inx_mem.kpm
+          file inx_mem.kpm
+          echo "===== DIAG: undefined symbols (real gcc build) ====="
+          ${TARGET_COMPILE}nm -u inx_mem.kpm || true
+          echo "===== DIAG: all symbols ====="
+          ${TARGET_COMPILE}nm inx_mem.kpm || true
+          echo "===== DIAG: relocation types ====="
+          ${TARGET_COMPILE}readelf -r inx_mem.kpm | grep -oE 'R_AARCH64_[A-Z0-9_]+' | sort | uniq -c || true
+          echo "===== DIAG: sections ====="
+          ${TARGET_COMPILE}readelf -S inx_mem.kpm || true
+          echo "===== DIAG: .kpm.info ====="
+          ${TARGET_COMPILE}readelf -x .kpm.info inx_mem.kpm || true
+
+      - name: Upload (consumed by the main build job)
+        uses: actions/upload-artifact@v4
+        with:
+          name: inx-mem-kpm
+          path: /tmp/kernelpatch-sdk/kpms/inx_mem/inx_mem.kpm
+          if-no-files-found: error
+
+  # ===================================================================
+  # Server-side ML-DSA-65 CLI tool — a fully static x86_64-linux binary
+  # (tools/kd_mldsa_tool.c) that the cPanel server calls via shell_exec
+  # (same pattern keydock_connect.php already uses for the Ed448 CLI
+  # openssl calls) to sign each response's "sig3". Static linking means
+  # it doesn't care what glibc version the shared host actually has
+  # (confirmed host: glibc 2.34) — everything it needs is baked in.
+  # Also used ONCE, outside this workflow, to generate the deployment
+  # keypair (run directly in whatever x86_64 Linux environment drives
+  # this repo, since that tool binary runs there too).
+  # ===================================================================
+  build-mldsa-server-tool:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Clone liboqs (pinned release)
+        run: |
+          set -e
+          git clone --depth 1 --branch 0.12.0 https://github.com/open-quantum-safe/liboqs /tmp/liboqs-src-x64
+
+      - name: Configure + build liboqs for x86_64-linux (static)
+        run: |
+          set -e
+          cmake -S /tmp/liboqs-src-x64 -B /tmp/liboqs-build-x64 \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_SHARED_LIBS=OFF \
+            -DOQS_USE_OPENSSL=OFF \
+            -DOQS_BUILD_ONLY_LIB=ON \
+            -DOQS_MINIMAL_BUILD="SIG_ml_dsa_65" \
+            -DCMAKE_INSTALL_PREFIX=/tmp/liboqs-install-x64
+          cmake --build /tmp/liboqs-build-x64 -j"$(nproc)"
+          cmake --install /tmp/liboqs-build-x64
+
+      - name: Build kd_mldsa_tool (fully static)
+        run: |
+          set -e
+          gcc -O2 -static -o /tmp/kd_mldsa_tool tools/kd_mldsa_tool.c \
+            -I/tmp/liboqs-install-x64/include \
+            /tmp/liboqs-install-x64/lib/liboqs.a
+          file /tmp/kd_mldsa_tool
+          ldd /tmp/kd_mldsa_tool || true   # expect "not a dynamic executable"
+          /tmp/kd_mldsa_tool keygen /tmp/selftest_priv.bin /tmp/selftest_pub.bin
+          echo "selftest message" > /tmp/selftest_msg.bin
+          /tmp/kd_mldsa_tool sign /tmp/selftest_priv.bin /tmp/selftest_msg.bin /tmp/selftest_sig.bin
+          ls -la /tmp/selftest_sig.bin
+          echo "self-test OK: keygen + sign both ran successfully"
+
+      - name: Upload (fetched directly, not consumed by the build job)
+        uses: actions/upload-artifact@v4
+        with:
+          name: kd-mldsa-tool
+          path: /tmp/kd_mldsa_tool
+          if-no-files-found: error
+
+      - name: Also commit the tool to its own dist branch (artifact storage isn't reachable from the driving environment)
+        # A SEPARATE branch from dist-builds (which the main `build` job
+        # force-pushes INX.SH to): both jobs create a throwaway local
+        # branch from scratch and force-push it, so sharing one branch
+        # name would have the later push silently wipe out the earlier
+        # job's file. dist-tools is this job's own namespace.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          mkdir -p /tmp/dist-tool-checkout
+          git -C /tmp/dist-tool-checkout init -q
+          git -C /tmp/dist-tool-checkout remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git"
+          git -C /tmp/dist-tool-checkout checkout -q -B dist-tools
+          cp /tmp/kd_mldsa_tool /tmp/dist-tool-checkout/kd_mldsa_tool
+          git -C /tmp/dist-tool-checkout config user.name "github-actions[bot]"
+          git -C /tmp/dist-tool-checkout config user.email "github-actions[bot]@users.noreply.github.com"
+          git -C /tmp/dist-tool-checkout add kd_mldsa_tool
+          git -C /tmp/dist-tool-checkout commit -q -m "kd_mldsa_tool from run ${{ github.run_id }} (commit ${{ github.sha }})"
+          git -C /tmp/dist-tool-checkout push -q -f origin dist-tools
+
+  build:
+    needs: [build-ed448-lib, build-mldsa-android-lib, build-inx-kpm]
+    # NOT 22.04: this O-MVLL build needs GLIBC_2.38, which 22.04 doesn't
+    # have (confirmed via a real failed run: "GLIBC_2.38' not found").
+    # 24.04 ships glibc 2.39.
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download Ed448 lib (from build-ed448-lib job)
+        uses: actions/download-artifact@v4
+        with:
+          name: ed448lib
+          path: /tmp/ed448lib-download
+
+      - name: Unpack Ed448 lib into jni/include/external
+        run: |
+          set -e
+          mkdir -p jni/include/external/openssl3-ed448/include
+          tar xzf /tmp/ed448lib-download/ed448lib.tar.gz -C jni/include/external/openssl3-ed448
+          ls -la jni/include/external/openssl3-ed448
+
+      - name: Download liboqs (ML-DSA-65) lib (from build-mldsa-android-lib job)
+        uses: actions/download-artifact@v4
+        with:
+          name: liboqs-android
+          path: /tmp/liboqs-android-download
+
+      - name: Unpack liboqs lib into jni/include/external
+        run: |
+          set -e
+          mkdir -p jni/include/external/liboqs-android
+          tar xzf /tmp/liboqs-android-download/liboqs-android.tar.gz -C jni/include/external/liboqs-android
+          ls -la jni/include/external/liboqs-android
+
+      - name: Download inx_mem.kpm (from build-inx-kpm job)
+        uses: actions/download-artifact@v4
+        with:
+          name: inx-mem-kpm
+          path: /tmp/inx-kpm-download
+
+      - name: Set up Android NDK ${{ env.NDK_VERSION }}
+        id: ndk
+        uses: nttld/setup-ndk@v1
+        with:
+          ndk-version: ${{ env.NDK_VERSION }}
+          add-to-path: true
+
+      - name: Download O-MVLL plugin (latest linux build)
+        run: |
+          set -e
+          # open-obfuscator's GitHub Releases no longer carry binary assets
+          # for any version (confirmed: tags exist, "Assets" is empty) — the
+          # only place O-MVLL actually ships linux builds is this public
+          # index. Its index.html is apparently awkward to scrape reliably
+          # from a plain curl (tried, got zero matches twice), so instead we
+          # try a short list of known-good direct links and fall through
+          # until one downloads.
+          #
+          # [CRASH FIX 2026-11-08] v1-12-0 is reordered BEHIND v1-10-0 here.
+          # A device tombstone on a v1-12-0-built binary (sha dc7881f0...)
+          # showed a flatten_cfg dispatch table with one bad literal (a
+          # jump target that is not a valid, aligned code address) inside
+          # an AUTH_FUNCS function, causing a deterministic SIGBUS before
+          # any login attempt completes. ALL obfuscation settings in
+          # omvll_config.py are unchanged and untouched by this file —
+          # flatten_cfg / break_control_flow / obfuscate_constants /
+          # anti_hooking / obfuscate_string are all still ON for every
+          # AUTH_FUNCS function, at full strength. This only changes WHICH
+          # COMPILED RELEASE of the obfuscator plugin runs that config, on
+          # the chance that v1-10-0's flattening codegen does not carry the
+          # same miscompile on this NDK r29 toolchain. Confirmed present as
+          # of 2026-10-29 via direct fetch.
+          #
+          # [2026-11-15] v1-10-0's one known-good link had aged out of the
+          # build38.io index (404), which is what broke this step — not the
+          # SIGBUS bug above. v1-10-0 stays FIRST; only refreshed the dead
+          # v1-12-0 fallback links from the current index so the step has
+          # something to fall through to if v1-10-0 ever goes 404 too.
+          CANDIDATES=(
+            "https://open-obfuscator.build38.io/ci/omvll_v1-10-0_linux_2026-09-29T09:26:56.tar.gz"
+            "https://open-obfuscator.build38.io/ci/omvll_v1-12-0_linux_2026-11-13T11:32:29.tar.gz"
+            "https://open-obfuscator.build38.io/ci/omvll_v1-12-0_linux_2026-11-09T09:56:31.tar.gz"
+            "https://open-obfuscator.build38.io/ci/omvll_v1-12-0_linux_2026-10-29T11:58:24.tar.gz"
+            "https://open-obfuscator.build38.io/ci/omvll_v1-12-0_linux_2026-10-29T09:09:16.tar.gz"
+            "https://open-obfuscator.build38.io/ci/omvll_v1-12-0_linux_2026-10-06T09:20:43.tar.gz"
+            "https://open-obfuscator.build38.io/ci/omvll_v1-12-0_linux_2026-10-01T09:30:05.tar.gz"
+            "https://open-obfuscator.build38.io/ci/omvll_v1-12-0_linux_2026-09-29T11:51:26.tar.gz"
+            "https://open-obfuscator.build38.io/ci/omvll_v1-12-0_linux_2026-09-29T11:41:51.tar.gz"
+            "https://open-obfuscator.build38.io/ci/omvll_v1-12-0_linux_2026-09-29T10:01:31.tar.gz"
+          )
+          URL=""
+          for c in "${CANDIDATES[@]}"; do
+            echo "Trying: $c"
+            if curl -fL --head -s -o /dev/null "$c"; then
+              URL="$c"
+              break
+            fi
+          done
+          if [ -z "$URL" ]; then
+            echo "::error::None of the known O-MVLL build URLs are reachable. The build38.io index may have rotated out all of them — open https://open-obfuscator.build38.io/ci/index.html in a browser, copy the newest *_linux_*.tar.gz link, and add it to CANDIDATES at the top of this workflow step."
+            exit 1
+          fi
+          echo "Using: $URL"
+          curl -fL -o "$HOME/omvll.tar.gz" "$URL"
+          mkdir -p "$HOME/omvll"
+          tar xzf "$HOME/omvll.tar.gz" -C "$HOME/omvll"
+          echo "=== extracted contents ==="
+          find "$HOME/omvll" -maxdepth 3
+
+          SO=$(find "$HOME/omvll" -iname "*omvll*.so" | head -1)
+          if [ -z "$SO" ]; then
+            echo "::error::No .so file found inside the downloaded archive."
+            exit 1
+          fi
+          echo "OMVLL_SO=$SO" >> "$GITHUB_ENV"
+
+          PYDIR=$(find "$HOME/omvll" -maxdepth 2 -type d -iname "Python-*" | head -1)
+          if [ -z "$PYDIR" ]; then
+            echo "::error::No bundled Python-3.x stdlib folder found inside the archive."
+            exit 1
+          fi
+          echo "OMVLL_PYTHONPATH=$PYDIR/Lib" >> "$GITHUB_ENV"
+
+      - name: Build (ndk-build + O-MVLL)
+        id: ndkbuild
+        continue-on-error: true
+        env:
+          OMVLL_CONFIG: ${{ github.workspace }}/omvll_config.py
+        run: |
+          set -o pipefail
+          NDK="${{ steps.ndk.outputs.ndk-path }}"
+          # O-MVLL (a Clang plugin) needs the NDK's libc++ at load time.
+          export LD_LIBRARY_PATH="$NDK/toolchains/llvm/prebuilt/linux-x86_64/lib:$NDK/toolchains/llvm/prebuilt/linux-x86_64/lib64:${LD_LIBRARY_PATH:-}"
+          echo "OMVLL_CONFIG=$OMVLL_CONFIG"
+          echo "OMVLL_PYTHONPATH=$OMVLL_PYTHONPATH"
+          echo "OMVLL_SO=$OMVLL_SO"
+          "$NDK/ndk-build" \
+            NDK_PROJECT_PATH=. \
+            NDK_APPLICATION_MK=jni/Application.mk \
+            OMVLL_PLUGIN="$OMVLL_SO" \
+            V=1 \
+            -j"$(nproc)" 2>&1 | tee /tmp/build.log
+
+      - name: Report build failure as an issue (log isn't otherwise reachable)
+        if: steps.ndkbuild.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          {
+            echo "Build failed on run ${{ github.run_id }} (commit ${{ github.sha }})."
+            echo
+            echo '```'
+            tail -c 55000 /tmp/build.log
+            echo '```'
+          } > /tmp/build_tail.md
+          gh issue create --repo "${{ github.repository }}" \
+            --title "CI build failure log: run ${{ github.run_id }}" \
+            --body-file /tmp/build_tail.md
+
+      - name: Fail job if the build step failed
+        if: steps.ndkbuild.outcome == 'failure'
+        run: exit 1
+
+      - name: Show result (pre-UPX)
+        run: |
+          echo "=== built binary ==="
+          ls -la libs/arm64-v8a/ || true
+          file libs/arm64-v8a/INX.SH || true
+
+      - name: UPX packing — PERMANENTLY DISABLED (confirmed hard incompatibility)
+        run: |
+          set -e
+          # Checked bionic's actual linker source this time
+          # (android.googlesource.com/platform/bionic → linker/linker_phdr.cpp,
+          # function VerifyElfHeader): it unconditionally REJECTS any ELF
+          # whose e_shentsize != sizeof(Elf64_Shdr) (64) the moment the
+          # binary's target SDK is >= 26 (Android 8+, i.e. every real
+          # device anyone actually uses today). There is no "e_shnum==0
+          # is also fine" exception anywhere in that function — that was
+          # a wrong guess on my part in an earlier attempt, and it is why
+          # that attempt's CI safety check kept wrongly rejecting a
+          # genuinely well-formed pack.
+          #
+          # UPX's whole compression trick is a self-decompressing stub
+          # that strips the section-header table entirely to save space
+          # (section headers are only used by debuggers/analysis tools,
+          # never by a loader) — every UPX build, old or new, apt or
+          # upstream, produces e_shentsize=0 in the packed file. That is
+          # exactly the one thing bionic's modern linker refuses outright.
+          # So this is not a UPX-version problem, not a build-flag
+          # problem, not a CI-script problem: UPX-packed native
+          # executables cannot run on any current Android device,
+          # full stop. Re-enabling this would just reproduce the same
+          # "has unsupported e_shentsize: 0x0 (expected 0x40)" crash.
+          #
+          # Shipping the O-MVLL-obfuscated + stripped binary unpacked.
+          echo "UPX stays off — see the comment above for the confirmed bionic-linker root cause."
+
+      - name: Show result (final)
+        run: |
+          echo "=== final binaries ==="
+          ls -la libs/arm64-v8a/ || true
+          file libs/arm64-v8a/INX.SH              || true
+          file libs/arm64-v8a/kd_ctl              || true
+          file "libs/arm64-v8a/inx_login_@api"    || true
+          file "libs/arm64-v8a/daemon_service_@api" || true
+          file libs/arm64-v8a/libcollider_stub.so || true
+
+      - name: Upload obfuscated binary (Actions artifact)
+        uses: actions/upload-artifact@v4
+        with:
+          name: stranger-obfuscated-arm64
+          path: libs/arm64-v8a/INX.SH
+          if-no-files-found: error
+
+      - name: Upload inx_login_@api (Actions artifact)
+        uses: actions/upload-artifact@v4
+        with:
+          name: inx-login-api-arm64
+          path: libs/arm64-v8a/inx_login_@api
+          if-no-files-found: error
+
+      - name: Upload daemon_service_@api (Actions artifact)
+        uses: actions/upload-artifact@v4
+        with:
+          name: daemon-service-api-arm64
+          path: libs/arm64-v8a/daemon_service_@api
+          if-no-files-found: error
+
+      # ===================================================================
+      # Package the WebUI module (module.prop + service.sh + config.json +
+      # webroot/index.html + both compiled binaries) into a flashable zip.
+      # Nothing here is a readable control script with real logic in it —
+      # service.sh only fixes permissions/writes a default config; every
+      # actual decision (login check, start/stop, driver write) happens
+      # inside kd_ctl, which is a compiled, stripped native binary sharing
+      # the same hybrid-signed auth path as INX.SH.
+      # ===================================================================
+      - name: Package invisiblex_loader module.zip
+        run: |
+          set -e
+          rm -rf /tmp/kd-module-pkg
+          mkdir -p /tmp/kd-module-pkg/bin
+          cp module/module.prop  /tmp/kd-module-pkg/module.prop
+          cp module/service.sh   /tmp/kd-module-pkg/service.sh
+          cp -r module/webroot   /tmp/kd-module-pkg/webroot
+          mkdir -p /tmp/kd-module-pkg/config
+          cp module/config/config.json /tmp/kd-module-pkg/config/config.json
+          # [RENAME] Installed/deployed as "optimum_bar" — the ndk-build
+          # artifact itself is still named INX.SH (LOCAL_MODULE in
+          # Android.mk is unchanged), only this copy's destination name
+          # changed. kd_ctl.cpp's kd_binpath() and service.sh's chmod
+          # target were updated to match this exact name.
+          cp libs/arm64-v8a/INX.SH /tmp/kd-module-pkg/bin/optimum_bar
+          cp libs/arm64-v8a/kd_ctl      /tmp/kd-module-pkg/bin/kd_ctl
+          chmod 755 /tmp/kd-module-pkg/service.sh /tmp/kd-module-pkg/bin/optimum_bar /tmp/kd-module-pkg/bin/kd_ctl
+          cd /tmp/kd-module-pkg && zip -r -q /tmp/invisiblex_loader.zip . && cd -
+          ls -la /tmp/invisiblex_loader.zip
+
+      # ===================================================================
+      # Package the real, flashable InxMods module.zip. This is the one
+      # actually deployed on-device (module.prop id=inx_mods) — the
+      # module.prop id=invisiblex_loader one packaged above is a separate,
+      # unrelated control surface (kd_ctl) that isn't used for this.
+      #
+      # module-inxmods/ (static scripts, webroot UI, META-INF, KPM driver
+      # .ko.sh files) was imported from a device-pulled copy of the real
+      # module — it previously existed nowhere in source control, only on
+      # whatever phone it was flashed to. bin/arm64-v8a/optimum_bar is the
+      # exact same ndk-build artifact as INX.SH above, just deployed under
+      # the name daemon_service_@api/kd_ctl... no: under the name this
+      # module's own scripts (svc.sh, service.sh, watchdog.sh) all expect.
+      # api/arm64-v8a/{inx_login_@api,daemon_service_@api} are built from
+      # jni/src/inx_login.cpp and jni/src/daemon_service.cpp earlier in
+      # this same job.
+      # ===================================================================
+      - name: Package inx_mods module.zip
+        run: |
+          set -e
+          rm -rf /tmp/inxmods-pkg
+          mkdir -p /tmp/inxmods-pkg/bin/arm64-v8a /tmp/inxmods-pkg/api/arm64-v8a
+          cp -r module-inxmods/META-INF   /tmp/inxmods-pkg/META-INF
+          cp -r module-inxmods/drivers    /tmp/inxmods-pkg/drivers
+          cp -r module-inxmods/webroot    /tmp/inxmods-pkg/webroot
+          cp module-inxmods/module.prop      /tmp/inxmods-pkg/module.prop
+          cp module-inxmods/forgex.gki       /tmp/inxmods-pkg/forgex.gki
+          cp module-inxmods/customize.sh     /tmp/inxmods-pkg/customize.sh
+          cp module-inxmods/post-fs-data.sh  /tmp/inxmods-pkg/post-fs-data.sh
+          cp module-inxmods/service.sh       /tmp/inxmods-pkg/service.sh
+          cp module-inxmods/svc.sh           /tmp/inxmods-pkg/svc.sh
+          cp module-inxmods/uninstall.sh     /tmp/inxmods-pkg/uninstall.sh
+          cp module-inxmods/watchdog.sh      /tmp/inxmods-pkg/watchdog.sh
+          cp module-inxmods/inxlaunch.sh     /tmp/inxmods-pkg/inxlaunch.sh
+          cp libs/arm64-v8a/INX.SH               /tmp/inxmods-pkg/bin/arm64-v8a/optimum_bar
+          cp "libs/arm64-v8a/inx_login_@api"     /tmp/inxmods-pkg/api/arm64-v8a/inx_login_@api
+          cp "libs/arm64-v8a/daemon_service_@api" /tmp/inxmods-pkg/api/arm64-v8a/daemon_service_@api
+          # [NEW] Injected collider-lock stub — main.cpp looks for it at
+          # INX_MODULE_DIR/libcollider_stub.so (module root, next to
+          # webroot/), not under bin/arm64-v8a/.
+          cp libs/arm64-v8a/libcollider_stub.so  /tmp/inxmods-pkg/libcollider_stub.so
+          # [NEW] Option 16 (standalone inx-mem KPM) — kpm_driver.h looks
+          # for this at INX_MODULE_DIR/inx_mem.kpm (module root, next to
+          # webroot/ and libcollider_stub.so above), same placement logic.
+          cp /tmp/inx-kpm-download/inx_mem.kpm /tmp/inxmods-pkg/inx_mem.kpm
+          chmod 755 \
+            /tmp/inxmods-pkg/customize.sh /tmp/inxmods-pkg/post-fs-data.sh \
+            /tmp/inxmods-pkg/service.sh /tmp/inxmods-pkg/svc.sh \
+            /tmp/inxmods-pkg/uninstall.sh /tmp/inxmods-pkg/watchdog.sh \
+            /tmp/inxmods-pkg/inxlaunch.sh \
+            /tmp/inxmods-pkg/bin/arm64-v8a/optimum_bar \
+            "/tmp/inxmods-pkg/api/arm64-v8a/inx_login_@api" \
+            "/tmp/inxmods-pkg/api/arm64-v8a/daemon_service_@api"
+          find /tmp/inxmods-pkg/drivers -name '*.ko.sh' -exec chmod 755 {} \;
+          cd /tmp/inxmods-pkg && zip -r -q /tmp/inx_mods.zip . && cd -
+          ls -la /tmp/inx_mods.zip
+
+      - name: Upload inx_mods.zip (Actions artifact)
+        uses: actions/upload-artifact@v4
+        with:
+          name: inx-mods-module
+          path: /tmp/inx_mods.zip
+          if-no-files-found: error
+
+      - name: Also commit inx_mods.zip to its own dist branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          mkdir -p /tmp/dist-inxmods-zip-checkout
+          git -C /tmp/dist-inxmods-zip-checkout init -q
+          git -C /tmp/dist-inxmods-zip-checkout remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git"
+          git -C /tmp/dist-inxmods-zip-checkout checkout -q -B dist-inxmods-zip
+          cp /tmp/inx_mods.zip /tmp/dist-inxmods-zip-checkout/inx_mods.zip
+          git -C /tmp/dist-inxmods-zip-checkout config user.name "github-actions[bot]"
+          git -C /tmp/dist-inxmods-zip-checkout config user.email "github-actions[bot]@users.noreply.github.com"
+          git -C /tmp/dist-inxmods-zip-checkout add inx_mods.zip
+          git -C /tmp/dist-inxmods-zip-checkout commit -q -m "inx_mods.zip from run ${{ github.run_id }} (commit ${{ github.sha }})"
+          git -C /tmp/dist-inxmods-zip-checkout push -q -f origin dist-inxmods-zip
+
+      # ===================================================================
+      #  Standalone binary (inx_standalone) — ONE executable, no module,
+      #  no daemon, no separate login binary. Built from the exact same
+      #  main.cpp as INX.SH (see jni/Android.mk's inx_standalone target),
+      #  just with -DIX_INTERACTIVE_CLI=1, so the login/overlay logic is
+      #  not duplicated anywhere -- it's the same compiled code. Only
+      #  drivers/ ships alongside it, because a kernel-module loader
+      #  script can't be folded into this ELF; everything else (login,
+      #  driver-select UI, bar/vol-select UI, the overlay itself) is
+      #  inside the one binary.
+      # ===================================================================
+      - name: Embed collider_stub.so into inx_standalone (single-file delivery)
+        run: |
+          set -e
+          NDK="${{ steps.ndk.outputs.ndk-path }}"
+          OBJCOPY="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-objcopy"
+          # [NEW — "only binary do, lib ko bhi binary mein daal do"] Adds
+          # libcollider_stub.so's bytes as an extra ELF section inside
+          # inx_standalone itself, instead of shipping it as a second
+          # file. main.cpp (ix_collider_stub_extract(), guarded by
+          # IX_INTERACTIVE_CLI) reads this section back out of its own
+          # /proc/self/exe at injection time and writes it to a short-
+          # lived temp file only the injector touches — the delivered
+          # zip now carries exactly one binary for the collider-lock
+          # path, nothing the user has to keep paired with it.
+          "$OBJCOPY" --add-section collider_stub=libs/arm64-v8a/libcollider_stub.so \
+                      --set-section-flags collider_stub=noload,readonly \
+                      libs/arm64-v8a/inx_standalone libs/arm64-v8a/inx_standalone
+          "$OBJCOPY" --dump-section collider_stub=/tmp/embed_check.so libs/arm64-v8a/inx_standalone
+          cmp libs/arm64-v8a/libcollider_stub.so /tmp/embed_check.so
+          echo "[embed] collider_stub section verified byte-identical to the built .so"
+
+      - name: Package standalone binary (inx_standalone.zip)
+        run: |
+          set -e
+          rm -rf /tmp/inxstandalone-pkg
+          mkdir -p /tmp/inxstandalone-pkg
+          cp -r module-inxmods/drivers /tmp/inxstandalone-pkg/drivers
+          cp libs/arm64-v8a/inx_standalone /tmp/inxstandalone-pkg/inx_standalone
+          cp /tmp/inx-kpm-download/inx_mem.kpm /tmp/inxstandalone-pkg/inx_mem.kpm
+          chmod 755 /tmp/inxstandalone-pkg/inx_standalone
+          find /tmp/inxstandalone-pkg/drivers -name '*.ko.sh' -exec chmod 755 {} \;
+          cat > /tmp/inxstandalone-pkg/README.txt << 'EOF'
+          InvisibleX standalone binary
+          =============================
+          One binary, no module, no daemon. Run as root:
+
+            su -c ./inx_standalone
+
+          Prompts for your key, then the driver, then bar/vol, then runs.
+          Keep the drivers/ folder next to it if you plan to pick Paradise
+          -- every other driver option needs no extra files at all.
+
+          Driver option "kpm" (Standalone KPM, APatch only):
+          Keep inx_mem.kpm next to this binary. No superkey setup needed
+          in the normal case -- it authenticates as "su" automatically if
+          this binary already has root granted via the APatch app's
+          Superuser list (the same grant every other driver option here
+          already needs). Only if that fails does it look for a
+          "kpm_superkey" field in config.json.
+          EOF
+          cd /tmp/inxstandalone-pkg && zip -r -q /tmp/inx_standalone.zip . && cd -
+          ls -la /tmp/inx_standalone.zip
+
+      - name: Upload inx_standalone.zip (Actions artifact)
+        uses: actions/upload-artifact@v4
+        with:
+          name: inx-standalone-binary
+          path: /tmp/inx_standalone.zip
+          if-no-files-found: error
+
+      - name: Also commit inx_standalone.zip to its own dist branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          mkdir -p /tmp/dist-inxstandalone-zip-checkout
+          git -C /tmp/dist-inxstandalone-zip-checkout init -q
+          git -C /tmp/dist-inxstandalone-zip-checkout remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git"
+          git -C /tmp/dist-inxstandalone-zip-checkout checkout -q -B dist-inxstandalone-zip
+          cp /tmp/inx_standalone.zip /tmp/dist-inxstandalone-zip-checkout/inx_standalone.zip
+          git -C /tmp/dist-inxstandalone-zip-checkout config user.name "github-actions[bot]"
+          git -C /tmp/dist-inxstandalone-zip-checkout config user.email "github-actions[bot]@users.noreply.github.com"
+          git -C /tmp/dist-inxstandalone-zip-checkout add inx_standalone.zip
+          git -C /tmp/dist-inxstandalone-zip-checkout commit -q -m "inx_standalone.zip from run ${{ github.run_id }} (commit ${{ github.sha }})"
+          git -C /tmp/dist-inxstandalone-zip-checkout push -q -f origin dist-inxstandalone-zip
+
+      # ===================================================================
+      # Commit inx_login_@api + daemon_service_@api to their own dist
+      # branch so they can be fetched directly (same pattern as INX.SH).
+      # ===================================================================
+      - name: Commit InxMods API binaries to dist-inxmods branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          mkdir -p /tmp/dist-inxmods-checkout/arm64-v8a
+          git -C /tmp/dist-inxmods-checkout init -q
+          git -C /tmp/dist-inxmods-checkout remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git"
+          git -C /tmp/dist-inxmods-checkout checkout -q -B dist-inxmods
+          cp "libs/arm64-v8a/inx_login_@api"      "/tmp/dist-inxmods-checkout/arm64-v8a/inx_login_@api"
+          cp "libs/arm64-v8a/daemon_service_@api"  "/tmp/dist-inxmods-checkout/arm64-v8a/daemon_service_@api"
+          git -C /tmp/dist-inxmods-checkout config user.name "github-actions[bot]"
+          git -C /tmp/dist-inxmods-checkout config user.email "github-actions[bot]@users.noreply.github.com"
+          git -C /tmp/dist-inxmods-checkout add arm64-v8a/
+          git -C /tmp/dist-inxmods-checkout commit -q -m "InxMods API binaries from run ${{ github.run_id }} (commit ${{ github.sha }})"
+          git -C /tmp/dist-inxmods-checkout push -q -f origin dist-inxmods
+
+      - name: Upload module.zip (Actions artifact)
+        uses: actions/upload-artifact@v4
+        with:
+          name: invisiblex_loader-module
+          path: /tmp/invisiblex_loader.zip
+          if-no-files-found: error
+
+      - name: Also commit module.zip to its own dist branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          mkdir -p /tmp/dist-module-checkout
+          git -C /tmp/dist-module-checkout init -q
+          git -C /tmp/dist-module-checkout remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git"
+          git -C /tmp/dist-module-checkout checkout -q -B dist-module
+          cp /tmp/invisiblex_loader.zip /tmp/dist-module-checkout/invisiblex_loader.zip
+          git -C /tmp/dist-module-checkout config user.name "github-actions[bot]"
+          git -C /tmp/dist-module-checkout config user.email "github-actions[bot]@users.noreply.github.com"
+          git -C /tmp/dist-module-checkout add invisiblex_loader.zip
+          git -C /tmp/dist-module-checkout commit -q -m "module.zip from run ${{ github.run_id }} (commit ${{ github.sha }})"
+          git -C /tmp/dist-module-checkout push -q -f origin dist-module
+
+      - name: Also commit the binary to a dist branch
+        # Actions artifacts live on Azure blob storage, which isn't reachable
+        # from the environment that drives this workflow — so also push the
+        # built binary as a normal git object, which IS reachable (plain
+        # https://github.com/... clone/fetch).
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          mkdir -p /tmp/dist-checkout
+          git -C /tmp/dist-checkout init -q
+          git -C /tmp/dist-checkout remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git"
+          git -C /tmp/dist-checkout checkout -q -B dist-builds
+          cp libs/arm64-v8a/INX.SH /tmp/dist-checkout/INX.SH
+          git -C /tmp/dist-checkout config user.name "github-actions[bot]"
+          git -C /tmp/dist-checkout config user.email "github-actions[bot]@users.noreply.github.com"
+          git -C /tmp/dist-checkout add INX.SH
+          git -C /tmp/dist-checkout commit -q -m "built binary from run ${{ github.run_id }} (commit ${{ github.sha }})"
+          git -C /tmp/dist-checkout push -q -f origin dist-builds
