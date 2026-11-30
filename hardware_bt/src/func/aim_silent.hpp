@@ -24,8 +24,10 @@
 // there is no number to copy from it -- this identification comes from
 // this project's own verified profile, not from a guess at hook.h's value.
 //
-// The 0.04f skull lift is hook.h's literal constant for head shots.
-// The direction is the raw delta, NOT normalized -- also hook.h's.
+// The aim point is the operator's selected bone, taken from
+// PlayerData::getTargetWorld() -- the head case carries hook.h's
+// HwbtHeadWorld() skull correction, applied once, there.
+// The direction is the raw delta, NOT normalized -- hook.h's.
 //
 // Breakpoint-only, no fallback: if the watchpoint will not arm, the frame
 // is skipped and the direction field is left exactly as the game wrote
@@ -143,11 +145,17 @@ private:
         for (const auto& player : data::players) {
             if (!player.addr || player.curHP <= 0 || !player.isVisible ||
                 player.isKnocked || player.distance > aim.range) continue;
-            // Head BONE. Offsets::HedColider is a pointer field in
-            // hook.h, not a transform, so there is no collider position
-            // to prefer here -- the skull lift below is hook.h's own
-            // correction for the bone pivot sitting at the neck joint.
-            const Vector3 head = player.headWorld;
+            // The operator's selected bone, exactly as Aimbot and
+            // Silent Collider use it: head -> hook.h's HwbtHeadWorld()
+            // skull point, neck -> neck, chest -> chest. Reading
+            // player.headWorld directly here was the old behaviour and
+            // it meant Aim Silent ignored the selector and aimed at a
+            // raw head pivot that can sit at spine level on this game
+            // (see data.cpp) -- which is why its shots registered on the
+            // body. Offsets::HedColider is a pointer field in hook.h,
+            // not a transform, so there is no collider position to
+            // prefer here either.
+            const Vector3 head = player.getTargetWorld(aim.bone);
             if (!finite3(head) || head == Vector3::Zero()) continue;
             const Vector3 screen = WorldToScreenPoint(frame.view, head);
             if (!finite3(screen) || screen.x < 1 || screen.y < 1 ||
@@ -211,9 +219,12 @@ private:
                 continue;
             }
 
-            // hook.h's literal skull lift for head shots.
-            Vector3 target = headWorld;
-            target.y += 0.04f;
+            // No lift applied here. The selected-bone point already
+            // carries hook.h's correction for the head case (and must
+            // carry none for neck/chest) -- adding one again here was a
+            // double correction that pushed head shots above the skull
+            // and neck/chest shots off their own volume.
+            const Vector3 target = headWorld;
 
             // Raw delta, not normalized -- hook.h writes it exactly so.
             const float dir[3] = {
