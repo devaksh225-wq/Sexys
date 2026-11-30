@@ -886,14 +886,15 @@ private:
     }
 
 private:
-    // Config.json's driver field when present (running under the
-    // inx_mods daemon, stdin==/dev/null); otherwise the same
-    // interactive prompt this always used, unchanged. Resolved before
-    // the member-initializer list runs, so the constructor never
-    // touches stdin when a config choice exists.
+    // Same rule as the HUD-style question in main.cpp: with a terminal
+    // on stdin this asks, exactly as it always did; with no tty (the
+    // module daemon, stdin on /dev/null) it takes config.json's driver
+    // field, because there is nobody to answer. Resolved before the
+    // member-initializer list runs, so the constructor never touches
+    // stdin when the config path is the one in use.
     static int resolve_driver_choice() {
         const int fromConfig = daemon_config::get().driver;
-        if (fromConfig > 0) {
+        if (fromConfig > 0 && !daemon_config::stdin_is_interactive()) {
             std::printf("Driver (from module config): %s\n", driver_selection::name(fromConfig));
             return fromConfig;
         }

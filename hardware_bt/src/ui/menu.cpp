@@ -946,7 +946,7 @@ namespace ui::menu {
         if (hwSettings.draw_fov && (hwSettings.x || hwSettings.y)) {
             ImGui::GetBackgroundDrawList()->AddCircle(
                 ImVec2(g_sw * 0.5f, g_sh * 0.5f), hwSettings.fov,
-                IM_COL32(0, 195, 255, 180), 96, 1.5f);
+                IM_COL32(255, 255, 255, 180), 96, 1.5f);
         }
 
         static bool s_checked = false;

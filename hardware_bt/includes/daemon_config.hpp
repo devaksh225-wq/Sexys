@@ -38,6 +38,7 @@
 #include <cstdio>
 #include <fstream>
 #include <string>
+#include <unistd.h>
 
 namespace daemon_config {
 
@@ -57,11 +58,13 @@ struct Parsed {
 
 inline int map_driver_name(const std::string& name) {
     if (name == "paradise") return 3;   // driver_selection::Paradise
-    if (name == "bing")     return 2;   // driver_selection::Bing
-    if (name == "ditkpm")   return 7;   // driver_selection::DitPro
-    // "auto", "sodium", "kma", "ldg", "rthook", or anything else this
-    // binary never implemented a backend for: Paradise, same default
-    // module-inxmods itself marks "recommended".
+    if (name == "twt")      return 4;   // driver_selection::TWT
+    // Paradise and TWT are the only backends offered now (see
+    // driver_selection.hpp). Every other name the panel can send --
+    // "auto", and the KPM-style ones this build no longer offers or
+    // never implemented at all (bing, ditkpm, sodium, kma, ldg, rthook)
+    // -- resolves to Paradise, the backend module-inxmods itself marks
+    // "recommended". Nothing is mapped to a backend that is off the list.
     return 3;
 }
 
@@ -103,5 +106,21 @@ inline const Parsed& get() {
 // being run under the inx_mods daemon rather than by hand. Used to log
 // which path was taken, not to change any behaviour by itself.
 inline bool running_under_daemon() { return get().loaded; }
+
+// Whether there is a real terminal on stdin.
+//
+// This is what decides whether the config values below are used at all,
+// and it exists because of a real regression: the module's config.json
+// lives at a fixed path, so once the inx_mods module was installed the
+// file was present even when client.sh was started by hand from a shell
+// -- and the config path then swallowed the driver and HUD-style
+// questions the binary had always asked. It simply stopped asking.
+//
+// With this check the rule is about how the process was started, not
+// about whether a file happens to exist: launched from a terminal, it
+// asks exactly as it always did; launched by the daemon (stdin is
+// /dev/null, no tty) it reads config.json and asks nothing, because
+// there is nobody there to answer.
+inline bool stdin_is_interactive() { return ::isatty(STDIN_FILENO) == 1; }
 
 } // namespace daemon_config

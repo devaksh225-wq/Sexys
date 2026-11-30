@@ -61,11 +61,16 @@ static bool select_version() {
 // for bar::render() to branch on; deliberately not persisted to the
 // saved config file (see cfg.hpp), so this is asked fresh every launch.
 static void select_counter_style() {
-    // config.json's "menu_open" field when running under the inx_mods
-    // daemon (stdin==/dev/null there, so there is nothing to read
-    // anyway); otherwise the exact same interactive prompt as before.
+    // Asked whenever there is a terminal to ask on -- that is the old
+    // behaviour, restored. config.json's "menu_open" is used only when
+    // the process has no tty (started by the module daemon with stdin on
+    // /dev/null), where there is nobody to answer. Checking for the
+    // terminal rather than for the file is the point: the module's
+    // config.json sits at a fixed path, so once the module was installed
+    // the file existed even for a hand-started run and the question
+    // stopped being asked at all.
     const int fromConfig = daemon_config::get().menu_style;
-    if (fromConfig >= 0) {
+    if (fromConfig >= 0 && !daemon_config::stdin_is_interactive()) {
         cfg::hud::counter_style = fromConfig;
         std::printf("HUD style (from module config): %s\n",
             fromConfig == 1 ? "Volume" : "Bar");
