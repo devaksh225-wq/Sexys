@@ -11,6 +11,7 @@
 #include "game/data.hpp"
 #include "func/esp.hpp"
 #include "func/silent.hpp"
+#include "func/hwbp_aim.hpp"   // target-bone sync after cfg::load_config()
 #include "func/volume_key.hpp"
 #include "game/ServerOffsets.hpp"
 #include "daemon_config.hpp"
@@ -47,7 +48,7 @@ static void DrawEnemyCounter() {
 // package profiles and their offset tables were removed from
 // VersionProfiles.hpp entirely.
 static bool select_version() {
-    if(!versions::Apply(1)){std::puts("Cannot apply MAX INDIA offsets.");return false;}
+    if(!versions::Apply(1)){std::puts("Initialization failed.");return false;}
     std::printf("Target: %s - %s  [%s]\n",
         versions::selected->label,versions::selected->version,versions::selected->package);
     return true;
@@ -206,6 +207,22 @@ int main() {
 
     // 🟢 Load saved configuration from /data/local/tmp/neoFF.c
     cfg::load_config();
+
+    // The saved target-bone pick lives in cfg (aim_target_position) and
+    // was only ever read by func/silent.hpp; the HWBP engine kept its own
+    // settings.bone, which nothing restored at startup. So after a
+    // relaunch the two disagreed -- silent used the saved pick while the
+    // engine and the menu were back on Head. It matters more now that
+    // Body and Legit are two of the choices, so the engine is handed the
+    // saved value here, once, right after the config is read.
+    {
+        auto& aim_engine = hwbp_aim::controller();
+        auto aim_settings = aim_engine.settings();
+        if (aim_settings.bone != cfg::aim::target_position) {
+            aim_settings.bone = cfg::aim::target_position;
+            aim_engine.configure(aim_settings);
+        }
+    }
 
     static uint32_t s_frame_ticker = 0;
 

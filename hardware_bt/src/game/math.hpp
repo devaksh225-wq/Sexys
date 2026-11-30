@@ -76,8 +76,7 @@ inline uint64_t GetPlayerSpineTF(uint64_t player) { return rpm<uint64_t>(player 
 // node position out of it yields garbage. hook.h is also explicit that
 // Hardware BT must not use it at all: "Silent aim writes ONLY SilentAimDir
 // -- no AimCollider on Hardware BT." The head BONE (Offsets::Head) is the
-// aim point, cross-checked against the chest and corrected by
-// hwbt_skull_aim_point() (player.hpp), hook.h's HwbtHeadWorld().
+// aim point, with hook.h's +0.04f skull lift applied by the caller.
 inline uint64_t GetPlayerPeTF  (uint64_t player) { return rpm<uint64_t>(player + Offsets::Feet); }
 // Generic bone transform read -- same one-line pattern as the three
 // above, just parameterized on the offset, for the rest of the

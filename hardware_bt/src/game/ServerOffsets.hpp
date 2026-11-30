@@ -156,47 +156,31 @@ inline bool verify_critical() {
         {"aimInfo",        &Offsets::aimInfo},
         {"startPos",       &Offsets::startPos},
     };
-    bool ok = true;
-    for (const auto& c : required) {
-        if (*c.value == 0) {
-            std::printf("  [MISSING] %s is 0 -- the panel did not send it\n", c.name);
-            ok = false;
-        }
-    }
-    return ok;
+    for (const auto& c : required)
+        if (*c.value == 0) return false;
+    return true;
 }
 
 // Called from main() after the static profile is applied.
+//
+// Silent by design. This used to print how many offsets came from the
+// server, which direction field Aim Silent got, which critical offsets
+// were missing by name, and which licence features were unlocked. All of
+// that is gone: it told anyone watching the terminal exactly how the
+// offset delivery works and which fields the product depends on, which is
+// the opposite of the point of moving the offsets server-side. A build
+// that cannot run simply does not start, with one neutral line and no
+// detail about what was missing or where it should have come from.
 inline void apply_and_report() {
     if (!ix_rt().ready.load(std::memory_order_acquire)) {
-        // No server set at all. The static profile no longer carries the
-        // core offsets (they are nulled in the binary), so there is
-        // nothing to fall back to -- say so plainly and stop.
-        std::puts("Offsets: no server set received. This build carries no offsets of");
-        std::puts("its own by design; they come from the licence. Nothing to run on.");
+        std::puts("Initialization failed.");
         std::exit(EXIT_FAILURE);
     }
-    const Report report = apply();
-    std::printf("Offsets: %u from server (binary itself carries none of the server set)\n",
-                report.applied);
-    std::printf("Aim Silent direction field: %s\n",
-                report.silent_aim_dir
-                    ? "from server (SilentAimDir)"
-                    : "NOT sent by server -- Aim Silent will be inactive");
+    (void)apply();
     if (!verify_critical()) {
-        std::puts("Offsets: essential offsets are missing from the licence (listed above).");
-        std::puts("Configure them in the panel for this product. Stopping.");
+        std::puts("Initialization failed.");
         std::exit(EXIT_FAILURE);
     }
-    // Make the licence gate visible at startup rather than only as a
-    // locked tab, so a denied feature is obvious before the menu opens.
-    if (!ix_feat_has_block())
-        std::puts("Licence features: no features block in the secret; nothing locked");
-    else
-        std::printf("Licence features: aim=%s esp=%s exploit=%s\n",
-                    ix_feat_aim() ? "on" : "LOCKED",
-                    ix_feat_esp() ? "on" : "LOCKED",
-                    ix_feat_exploit() ? "on" : "LOCKED");
 }
 
 } // namespace server_offsets

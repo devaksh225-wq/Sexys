@@ -103,11 +103,7 @@ private:
         for (const auto& player : data::players) {
             if (!player.addr || player.curHP <= 0 || !player.isVisible ||
                 player.isKnocked || player.distance > aim.range) continue;
-            // Selected-bone point, same as every other aim feature, so
-            // all of them agree on which enemy is nearest the crosshair.
-            // player.headWorld is the raw bone pivot and can sit at spine
-            // level on this game (see data.cpp).
-            const Vector3 head = player.getTargetWorld(aim.bone);
+            const Vector3 head = player.headWorld;
             if (!finite3(head) || head == Vector3::Zero()) continue;
             const Vector3 screen = WorldToScreenPoint(frame.view, head);
             if (!finite3(screen) || screen.x < 1 || screen.y < 1 ||

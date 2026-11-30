@@ -34,6 +34,7 @@
 #include "func/aim_silent.hpp"
 #include "func/aim_collider.hpp"
 #include "ix_features.h"   // licence feature gate (ix_feat_aim / ix_feat_esp)
+#include "protect/security.hpp" // session gate (IsSessionAuthenticated)
 #include "game/data.hpp"
 #include "cfg.hpp"
 
@@ -506,12 +507,32 @@ namespace ui::menu {
         wc::Line(400);
     }
 
+    // InvisibleX's menu lock, same shape: nothing in the feature pages is
+    // reachable until the licence session is actually authenticated, and a
+    // feature the panel denies in the secret's features object stays locked
+    // after that. Before login the pages show a lock line and no controls
+    // at all -- no checkbox to flip, no slider to drag, nothing that could
+    // arm a breakpoint or start a thread.
+    //
+    // `allowed` is the per-feature licence bit (ix_feat_aim / ix_feat_esp /
+    // ix_feat_exploit). A secret with no features object does not lock
+    // anything, so this never takes away a build the panel never
+    // configured features for -- the session check still applies.
+    static bool page_unlocked(bool allowed) {
+        if (!sec::Security::IsSessionAuthenticated()) {
+            ImGui::TextDisabled("Locked -- sign in to unlock");
+            return false;
+        }
+        if (!allowed) {
+            ImGui::TextDisabled("Locked by licence");
+            return false;
+        }
+        return true;
+    }
+
     void Render_1() {
         wc::title("ESP Display Elements");
-        if (!ix_feat_esp()) {
-            ImGui::TextDisabled("ESP locked by licence");
-            return;
-        }
+        if (!page_unlocked(ix_feat_esp())) return;
         wc::Checkbox("Esp Box", &cfg::esp::box);
         ImGui::SameLine();
         wc::Checkbox("Esp Line", &cfg::esp::line);
@@ -539,10 +560,7 @@ namespace ui::menu {
 
     void Render_2() {
         wc::title("Box & Health Bar Appearance");
-        if (!ix_feat_esp()) {
-            ImGui::TextDisabled("ESP locked by licence");
-            return;
-        }
+        if (!page_unlocked(ix_feat_esp())) return;
 
         wc::Checkbox("Health Color Gradient", &cfg::esp::health_color_gradient);
 
@@ -566,25 +584,14 @@ namespace ui::menu {
 
     void Render_4() {
         wc::title("Visual Parameters");
-        if (!ix_feat_esp()) {
-            ImGui::TextDisabled("ESP locked by licence");
-            return;
-        }
+        if (!page_unlocked(ix_feat_esp())) return;
         wc::SliderFloat("Box Thickness", &cfg::esp::box_thickness, 0.5f, 4.0f, "%.1f px");
         wc::SliderFloat("ESP Max Range", &cfg::esp::max_range, 50.0f, 500.0f, "%.0f m");
     }
 
     void Aimbot_1() {
         wc::title("HWBP Silent Aim Engine");
-        // Licence feature gate, same idea as InvisibleX's menu: a panel
-        // that explicitly denies "aim" in the secret's features object
-        // locks the page. A secret with no features object at all does
-        // not lock anything (see ix_feat_aim), so this cannot take away
-        // a build the panel never configured features for.
-        if (!ix_feat_aim()) {
-            ImGui::TextDisabled("Aim locked by licence");
-            return;
-        }
+        if (!page_unlocked(ix_feat_aim())) return;
         auto& engine = hwbp_aim::controller();
         auto settings = engine.settings();
         bool changed = false;
@@ -596,27 +603,10 @@ namespace ui::menu {
         changed |= wc::Checkbox("Aimbot", &settings.x);
         changed |= wc::Checkbox("Silent Collider", &settings.y);
 
-        // Aim Silent is its own engine (func/aim_silent.hpp): a write
-        // watchpoint on the game's own shot-direction field, not one of
-        // the aim engine's execute points, so it has separate settings
-        // and does not consume an aim breakpoint slot.
-        {
-            auto& silent = aim_silent::controller();
-            auto silent_settings = silent.settings();
-            if (wc::Checkbox("Aim Silent", &silent_settings.enabled))
-                silent.configure(silent_settings);
-        }
-
-        // Aim Collider: its own write watchpoint on the enemy's collider
-        // pointer field (func/aim_collider.hpp). Separate from Aim Silent's
-        // and from the aim engine's execute points, so it costs none of
-        // their slots and can run alongside both.
-        {
-            auto& collider = aim_collider::controller();
-            auto collider_settings = collider.settings();
-            if (wc::Checkbox("Aim Collider", &collider_settings.enabled))
-                collider.configure(collider_settings);
-        }
+        // Aim Silent and Aim Collider toggles removed from the menu as
+        // asked. Their engines (func/aim_silent.hpp, func/aim_collider.hpp)
+        // are still compiled and still default to disabled -- nothing in
+        // the UI turns them on now, so neither arms a watchpoint.
 
         // Fire Check toggle removed -- it's Aimbot (X) only now, and
         // stays on by default with no way to turn it off from the menu
@@ -631,12 +621,26 @@ namespace ui::menu {
 
     void Aimbot_3() {
         wc::title("Target Selection & Diagnostics");
+        if (!page_unlocked(ix_feat_aim())) return;
         auto& engine = hwbp_aim::controller();
         auto settings = engine.settings();
         bool changed = false;
 
+        // Head / Neck / Chest are the original three, and they behave
+        // exactly as they did before: they steer the Aimbot rotation and
+        // the FOV radius, and Silent Collider keeps using the head.
+        //
+        // Body and Legit are hook.h's two chestRate modes from
+        // SilentAimBone(), and unlike the first three they also steer
+        // Silent Collider's redirect, which is what actually decides
+        // where a bullet lands:
+        //   Body  -> every shot on the chest, no head at all.
+        //   Legit -> hook.h's split, 70% of shots chest / 30% head,
+        //            rolled per shot.
+        // Neither is selected by default, so a build left alone behaves
+        // the way it always has.
         ImGui::Text("Target Bone:");
-        std::vector<std::string> bones = {"Head", "Neck", "Chest"};
+        std::vector<std::string> bones = {"Head", "Neck", "Chest", "Body", "Legit"};
         float bone_f = (float)settings.bone;
         wc::SlidingSelector(bones, bone_f, false, 110.0f, 42.0f);
         if ((int)bone_f != settings.bone) {
@@ -644,7 +648,9 @@ namespace ui::menu {
             cfg::aim::target_position = (int)bone_f;
             changed = true;
         }
-        ImGui::TextDisabled("  Applies to Aimbot only -- Silent Collider always uses the head collider.");
+        ImGui::TextDisabled("  Body: every shot on the body.");
+        ImGui::TextDisabled("  Legit: 70%% body / 30%% head, per shot.");
+        ImGui::TextDisabled("  Head/Neck/Chest: Aimbot only, Silent Collider keeps the head.");
 
         ImGui::Spacing();
         wc::Checkbox("Ignore Knocked", &cfg::aim::target_knocked);
@@ -667,6 +673,7 @@ namespace ui::menu {
 
     void Aimbot_2() {
         wc::title("HWBP Parameters");
+        if (!page_unlocked(ix_feat_aim())) return;
         auto& engine = hwbp_aim::controller();
         auto settings = engine.settings();
         bool changed = false;
@@ -688,6 +695,7 @@ namespace ui::menu {
     // button (see RenderMiscGhostFloat() below).
     void Misc_1() {
         wc::title("Misc");
+        if (!page_unlocked(ix_feat_exploit())) return;
         auto& engine = misc::controller();
         auto settings = engine.settings();
         bool changed = false;

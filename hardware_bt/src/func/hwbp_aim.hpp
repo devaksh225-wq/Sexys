@@ -78,14 +78,21 @@ class Controller {
     void publish(const Status& status){std::lock_guard<std::mutex> lock(mutex_);status_=status;published_snapshots_=snapshots_;}
     void pause(Status& status,const char* reason){if(disarm(status))status.text=reason;}
     static double seconds(std::chrono::steady_clock::time_point at){return std::chrono::duration<double>(at.time_since_epoch()).count();}
-    // aimWorld is an extra out-param carrying the SAME point as world --
-    // the selected enemy's selected-bone aim point. It used to carry the
-    // head bone unconditionally, so Silent Collider redirected every
-    // raycast onto the head no matter which body part the operator had
-    // picked; chest meant head. The selector is now honoured end to end:
-    // head aims at the skull point, neck at the neck, chest at the chest,
-    // and nothing substitutes a different bone further down.
-    uint64_t select(const Settings& settings,Vector3& world,Vector3& aimWorld,data::TouchFrame& frame,Status& status) {
+    // headWorld is an extra out-param: the point Silent Collider (HWBPY)
+    // redirects the raycast onto -- see step().
+    //
+    // For Head/Neck/Chest it is the enemy's actual head bone, exactly as
+    // before: settings.bone decides only the X/aimbot aim point and the
+    // FOV/lock radius, and the redirect keeps the head collider.
+    //
+    // For hook.h's two chestRate modes it is the selected point itself,
+    // because Body and Legit are statements about where the bullet lands
+    // and the redirect is what decides that: Body sends every shot to the
+    // chest, Legit splits them 70% chest / 30% head per shot. One
+    // getTargetWorld() call per candidate feeds both X and Y, so the
+    // Legit roll is made once and the rotation and the redirect never
+    // disagree about where that shot is going.
+    uint64_t select(const Settings& settings,Vector3& world,Vector3& headWorld,data::TouchFrame& frame,Status& status) {
         std::lock_guard<std::mutex> lock(data::players_mutex);
         frame=data::touchFrame;
         const double now=seconds(std::chrono::steady_clock::now());
@@ -100,16 +107,31 @@ class Controller {
             if(!finite(screen)||screen.x<1||screen.y<1||screen.x>=g_sw||screen.y>=g_sh)continue;
             const float radius=std::hypot(screen.x-g_sw*0.5f,screen.y-g_sh*0.5f);
             if(radius>settings.fov)continue;
-            // One aim point per target, the selected bone's -- already
-            // computed as `point` above via getTargetWorld(settings.bone),
-            // which is where the head/neck/chest mapping and hook.h's
-            // skull correction live (see player.hpp and data.cpp). The
-            // raycast redirect below uses this same point, so the bullet
-            // goes where the rotation points and where the operator asked.
-            if(player.addr==locked_){eligible=true;locked_world=point;locked_radius=radius;locked_head=point;}
-            if(radius<best_radius){best=player.addr;best_radius=radius;world=point;aimWorld=point;}
+            // Silent Collider's aim point: the head BONE, lifted by
+            // hook.h's own +0.04f skull constant (UpdateSilentAimFast
+            // applies exactly this for head shots). The bone pivot sits
+            // at the skull/neck joint, so aiming dead on it can resolve
+            // against the neck/collar volume and read as a body hit --
+            // the lift is hook.h's answer to that, and it is a verified
+            // constant from there rather than a number of my own.
+            //
+            // An earlier version of this preferred a "head collider"
+            // position read from Offsets::HedColider. That was wrong:
+            // hook.h uses that offset as a POINTER field, not a bone
+            // transform, so the position was garbage and it poisoned the
+            // aim point for every feature that reads headWorld here.
+            Vector3 aimHead=player.headWorld;
+            aimHead.y+=0.04f;
+            // Body/Legit steer the redirect too (see the comment above);
+            // `point` is already validated finite and non-Zero, so the
+            // redirect point needs no separate check in that case. For
+            // Head/Neck/Chest this stays the head bone, unchanged.
+            const Vector3 colliderPoint=
+                PlayerData::targetModeDrivesCollider(settings.bone)?point:aimHead;
+            if(player.addr==locked_){eligible=true;locked_world=point;locked_radius=radius;locked_head=colliderPoint;}
+            if(radius<best_radius){best=player.addr;best_radius=radius;world=point;headWorld=colliderPoint;}
         }
-        if(eligible&&retain_target(locked_radius,best_radius)){world=locked_world;aimWorld=locked_head;return locked_;}
+        if(eligible&&retain_target(locked_radius,best_radius)){world=locked_world;headWorld=locked_head;return locked_;}
         if(!best)status.text="Waiting for target in FOV";
         return best;
     }
@@ -218,8 +240,8 @@ class Controller {
             // mid-swap read, not a reason to disarm a working redirect.
             status.text="Local ray origin unreadable this poll; previous write held";return;
         }
-        Vector3 world{},aimWorld{};data::TouchFrame frame;
-        const auto enemy=select(settings,world,aimWorld,frame,status);
+        Vector3 world{},headWorld{};data::TouchFrame frame;
+        const auto enemy=select(settings,world,headWorld,frame,status);
         if(!enemy){const auto reason=status.text;target_wait(settings,pid,base,status,reason.c_str());locked_=0;motion_.reset();return;}
         if(enemy!=locked_){motion_.reset();locked_=enemy;}
         const double now=seconds(std::chrono::steady_clock::now()),sample=seconds(frame.sampled);
@@ -260,19 +282,19 @@ class Controller {
         // adds that error on top of the real sample -- against a head-
         // sized target, that is exactly the kind of small, inconsistent
         // overshoot that reads as "redirects, but lands on the body, not
-        // the head." Y is snapped straight onto the currently-sampled
-        // aim point every single poll (no lead, no velocity term at all)
-        // -- the data thread already resamples this every ~2ms, so the
-        // value is never more than one poll old.
-        //
-        // That point is the SELECTED bone's, the same one X aims at:
-        // head -> skull point, neck -> neck, chest -> chest. This used to
-        // be hardcoded to the head regardless of the selector, which made
-        // "chest" land head shots, and it carried a second bone as a
-        // fallback when the head read failed -- a wrong-bone shot. Both
-        // are gone: one point, and a target whose selected bone is
-        // unreadable is skipped by select() before this is ever reached.
-        const Vector3 target_y = aimWorld;
+        // the head." Y is snapped straight onto the real, currently-
+        // sampled head-bone world position every single poll (no lead, no
+        // velocity term at all) -- the data thread already resamples this
+        // every ~2ms, so the value is never more than one poll old, and
+        // it is never shifted away from where the head actually is. It
+        // always targets the real head collider (not settings.bone, which
+        // only affects Aimbot). If this frame's explicit head read failed
+        // (best-effort, same as the skeleton bones), use the already-
+        // selected bone point rather than skip the write outright -- still
+        // the same single breakpoint-based path, no alternate aiming
+        // method.
+        const bool haveHead = finite(headWorld) && headWorld != Vector3::Zero();
+        const Vector3 target_y = haveHead ? headWorld : world;
         if(!finite(target_y)||target_y==Vector3::Zero()){target_wait(settings,pid,base,status,"Invalid silent-collider target");return;}
         std::array<float,3> dir_y{};
         if(!bp_capture::direction_between({origin.x,origin.y,origin.z},{target_y.x,target_y.y,target_y.z},dir_y)){

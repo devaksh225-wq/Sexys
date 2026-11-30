@@ -804,12 +804,6 @@ namespace data {
             const Vector3 neckAnchor = (spineWorld == Vector3::Zero()) ? headWorld : spineWorld;
             Vector3 neckWorld = Vector3::Lerp(headWorld, neckAnchor, 0.35f);
 
-            // Skull aim point: hook.h's HwbtHeadWorld(), ported in
-            // player.hpp as hwbt_skull_aim_point() so the aim features and
-            // the host test both use one implementation. headWorld here is
-            // the raw head bone pivot, spineWorld is hook.h's "chest".
-            const Vector3 headAimWorld = hwbt_skull_aim_point(headWorld, spineWorld);
-
             auto feetTF = GetPlayerPeTF(enemy);
             if (!is_valid_ptr(feetTF)) {chain.reject(offset_chain_debug::FeetTransform,enemy,feetTF,Offsets::Feet);continue;}
             auto feetWorld = GetNodePosition(feetTF);
@@ -866,7 +860,6 @@ namespace data {
             pd.headWorld  = headWorld;
             pd.spineWorld = spineWorld;
             pd.neckWorld  = neckWorld;
-            pd.headAimWorld = headAimWorld;
             for (int b = 0; b < BONE_COUNT; b++) { pd.skelBones[b] = skelScreen[b]; pd.skelOk[b] = skelOk[b]; }
             pd.isKnocked  = isKnocked;
             pd.isVisible  = (isVis == 1);
