@@ -30,6 +30,7 @@
 #include <shared_mutex>
 #include <atomic>
 #include "driver_selection.hpp"
+#include "daemon_config.hpp"
 #include "ditpro.hpp"
 #include "module_maps.hpp"
 #include "elf_module_resolver.hpp"
@@ -884,8 +885,23 @@ private:
         return req.addr;
     }
 
+private:
+    // Config.json's driver field when present (running under the
+    // inx_mods daemon, stdin==/dev/null); otherwise the same
+    // interactive prompt this always used, unchanged. Resolved before
+    // the member-initializer list runs, so the constructor never
+    // touches stdin when a config choice exists.
+    static int resolve_driver_choice() {
+        const int fromConfig = daemon_config::get().driver;
+        if (fromConfig > 0) {
+            std::printf("Driver (from module config): %s\n", driver_selection::name(fromConfig));
+            return fromConfig;
+        }
+        return driver_selection::prompt(stdin,stdout);
+    }
+
 public:
-    c_driver():selected_driver_(driver_selection::prompt(stdin,stdout)) {
+    c_driver():selected_driver_(resolve_driver_choice()) {
         if(selected_driver_==0){
             std::fprintf(stderr,"No driver selected; exiting without connecting to a backend.\n");
             std::exit(EXIT_FAILURE);

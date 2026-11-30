@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>Hardware BT</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div class="app">
+  <header class="topbar">
+    <h1>Hardware BT</h1>
+    <span id="status-pill" class="pill pill-unknown">checking...</span>
+  </header>
+
+  <main class="content">
+    <section class="card">
+      <h2>License Key</h2>
+      <input id="key-input" type="text" placeholder="X-XXXXXXXX" autocapitalize="characters" spellcheck="false">
+      <button id="save-key-btn" class="btn btn-primary">Save Key</button>
+      <p class="hint">Verified by client.sh itself on next start — this just saves it for the daemon to use.</p>
+    </section>
+
+    <section class="card">
+      <h2>Driver</h2>
+      <select id="driver-select">
+        <option value="auto">Auto (Paradise)</option>
+        <option value="paradise">Paradise</option>
+        <option value="bing">Bing</option>
+        <option value="ditkpm">DitPro</option>
+      </select>
+      <button id="save-driver-btn" class="btn btn-primary">Save Driver</button>
+    </section>
+
+    <section class="card">
+      <h2>HUD Style</h2>
+      <select id="menu-select">
+        <option value="bar">Bar (tap to open)</option>
+        <option value="volume">Volume (Volume Up key)</option>
+      </select>
+      <button id="save-menu-btn" class="btn btn-primary">Save HUD Style</button>
+    </section>
+
+    <section class="card">
+      <h2>Service</h2>
+      <div class="btn-row">
+        <button id="start-btn" class="btn btn-ok">Start</button>
+        <button id="stop-btn" class="btn btn-danger">Stop</button>
+        <button id="restart-btn" class="btn">Restart</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Logs</h2>
+      <div class="btn-row">
+        <button class="btn log-tab" data-log="boot.log">Boot</button>
+        <button class="btn log-tab" data-log="daemon.log">Daemon</button>
+        <button class="btn log-tab" data-log="watchdog.log">Watchdog</button>
+      </div>
+      <pre id="log-view">Pick a log above.</pre>
+    </section>
+  </main>
+</div>
+<script src="script.js"></script>
+</body>
+</html>

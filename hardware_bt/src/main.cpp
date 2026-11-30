@@ -13,6 +13,7 @@
 #include "func/silent.hpp"
 #include "func/volume_key.hpp"
 #include "game/ServerOffsets.hpp"
+#include "daemon_config.hpp"
 #include "ui/cfg.hpp"
 #include "protect/security.hpp"
 #include <cstdio>
@@ -59,6 +60,16 @@ static bool select_version() {
 // for bar::render() to branch on; deliberately not persisted to the
 // saved config file (see cfg.hpp), so this is asked fresh every launch.
 static void select_counter_style() {
+    // config.json's "menu_open" field when running under the inx_mods
+    // daemon (stdin==/dev/null there, so there is nothing to read
+    // anyway); otherwise the exact same interactive prompt as before.
+    const int fromConfig = daemon_config::get().menu_style;
+    if (fromConfig >= 0) {
+        cfg::hud::counter_style = fromConfig;
+        std::printf("HUD style (from module config): %s\n",
+            fromConfig == 1 ? "Volume" : "Bar");
+        return;
+    }
     std::puts("\nHUD style:");
     std::puts("  1) Bar    (horizontal pill, top-center)");
     std::puts("  2) Volume (vertical slider, top-center)");

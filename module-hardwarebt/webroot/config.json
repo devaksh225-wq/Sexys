@@ -1,0 +1,7 @@
+{
+    "binary": "client.sh",
+    "key": "",
+    "driver": "",
+    "menu_open": "bar",
+    "driver_load_on_boot": false
+}

@@ -1,0 +1,6 @@
+id=hardwarebt_mods
+name=Hardware BT
+version=v1.0 (config-driven daemon, Aim Collider, server-only offsets)
+versionCode=1
+author=Akash
+description=Hardware BT (Free Fire MAX) run as a non-interactive KernelSU/Magisk module daemon. Key, driver and HUD style come from webroot/config.json; the binary keeps no offsets of its own, every offset comes from the server.
