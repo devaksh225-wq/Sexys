@@ -54,7 +54,7 @@ struct Parsed {
     int    driver = -1;      // driver_selection:: numeric choice, or -1
     int    menu_style = -1;  // 0=Bar, 1=Volume, or -1
     std::string key;         // config.json's "key" field, "" if absent/empty
-    std::string control_mode;// "normal" | "remote", "" if absent (-> Normal)
+    std::string control_mode;// "normal" | "remote" | "remote_lan", "" if absent (-> Normal)
 };
 
 inline int map_driver_name(const std::string& name) {
@@ -105,7 +105,8 @@ inline const Parsed& get() {
         // typo must not be what puts a build under WebUI control.
         if (j.contains("control_mode") && j["control_mode"].is_string()) {
             const std::string mode = j["control_mode"].get<std::string>();
-            if (mode == "remote" || mode == "normal") p.control_mode = mode;
+            if (mode == "remote" || mode == "remote_lan" || mode == "normal")
+                p.control_mode = mode;
         }
         return p;
     }();

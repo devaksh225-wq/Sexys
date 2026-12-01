@@ -160,10 +160,13 @@ int main() {
         Offsets::Nullify();
     }
 
-    // Asked right after login, before anything else is set up: does the
-    // WebUI drive the features too, or is the on-device menu the only
-    // thing that does. Only the answer is taken here -- the poller is
-    // started further down, once the controllers and offsets are up.
+    // Asked right after login, before anything else is set up: is the
+    // on-device menu the only thing that drives the features, or is a
+    // remote page serving them too (and if so, reachable from this
+    // device only or from the Wi-Fi). Only the answer is taken here --
+    // the server is started further down, once the controllers and the
+    // offsets are up, because the page must not be able to touch a
+    // control before the thing behind it exists.
     remote::prompt();
 
     if(!select_version())return 1;
@@ -236,9 +239,11 @@ int main() {
         }
     }
 
-    // Remote mode only: starts the control-file poller. In Normal mode
-    // this starts no thread and reads no file (see remote_control.hpp).
-    remote::start();
+    // Remote mode only: registers the controls, starts the server and
+    // prints the link. The licence key this client already verified is
+    // the page's password -- see remote_control.hpp. In Normal mode this
+    // opens no port and starts no thread at all.
+    remote::start(g_auth.getLicenseKey());
 
     static uint32_t s_frame_ticker = 0;
 
@@ -248,6 +253,11 @@ int main() {
         }
 
         auto frame_start = std::chrono::steady_clock::now();
+
+        // Whatever the remote page changed since the last frame, applied
+        // here so every control variable is only ever written from this
+        // thread. No-op in Normal mode and when nothing is queued.
+        remote::apply();
         drawBegin();
         bool run = game::valid();
         ui::menu::render();

@@ -3,323 +3,293 @@
 // remote_control.hpp -- "Remote" vs "Normal" control, asked after login
 // ============================================================
 // Normal: nothing changes at all. The on-device menu is the only thing
-// that drives the features, exactly as before.
+// that drives the features, exactly as before. No server, no thread, no
+// port -- ix_remote_start() is never called.
 //
-// Remote: the module's WebUI drives them as well. The client polls a
-// control file the WebUI writes and applies what changed, and writes a
-// status file back so the WebUI can show what is actually live.
+// Remote: after login the client serves a page and prints a link. Opening
+// that link, logging in with the same licence key, and tapping a control
+// drives the same variables the on-device menu drives.
 //
-// WHY A FILE AND NOT A SOCKET
-// The obvious way to build "remote control" is to listen on a port.
-// This does not, deliberately. A listener in this process would be a
-// second, unauthenticated way in: anything on the device (any app, any
-// adb shell, anything that can reach localhost) could drive the
-// features, it would survive as an open port for the life of the
-// process, and it would be visible to anything scanning the device.
-// Instead the WebUI -- which already runs as root through KernelSU's
-// exec bridge -- writes a file inside the module directory, and this
-// process reads it. /data/adb is root-only, so the transport inherits
-// root-only access instead of granting network access to anyone.
+// The server itself is ix_remote.hpp, ported from InvisibleX's
+// jni/src/ix_remote.h. This file is the part that is specific to this
+// binary: which controls exist, how to read and write each one, and which
+// licence gate each sits behind.
 //
-// WHAT THE CONTROL FILE IS NOT ALLOWED TO DO
-// It carries feature toggles and nothing else. It cannot supply or
-// change an offset, a key, a session token, or any security setting,
-// because nothing here reads those fields -- they are not in the
-// schema. And it cannot unlock anything the licence did not: every
-// group below is gated on the same ix_feat_* check the menu uses, so a
-// control file asking for aim on a licence without aim is ignored, the
-// same as the menu refusing to show the page. Remote mode is a second
-// way to press the buttons the operator already has, not a way around
-// the gate.
+// WHY THIS REPLACED THE CONTROL-FILE VERSION
+// The first version of this file polled a JSON file that the module's
+// WebUI wrote, and avoided opening a port on purpose. It worked, but it
+// could only ever be driven from the WebUI on the same device -- there is
+// no way for a second phone to write a file under /data/adb on this one.
+// "A link another person on the same Wi-Fi can open" cannot be built that
+// way, so the transport is now the HTTP server INX already uses for
+// exactly this, with INX's two gates kept intact.
 //
-// The file is treated as untrusted input even though only root can
-// write it: ownership and permissions are verified before it is parsed
-// (see trustworthy()), every value is range-checked, and anything
-// malformed or unknown is ignored while the last good state stands.
+// WHAT THE PAGE CANNOT DO
+// It can press the buttons the operator already has, and nothing else.
+// The control list below is the whole schema: there is no field for an
+// offset, a key, a session token, a driver choice or any security
+// setting, so none of those can be supplied or changed through it. And it
+// cannot unlock anything the licence did not -- every control carries the
+// same ix_feat_* gate the menu page uses, checked when the state is
+// reported and again when a change is applied. A tap asking for aim on a
+// licence without aim is dropped, the same as the menu refusing to show
+// the page.
+//
+// The on-device menu keeps working in Remote mode on purpose. Making it
+// web-only would mean an unreachable page (Wi-Fi dropped, browser closed,
+// phone locked) leaves the session with no control at all.
 
 #include "ix_features.h"
 #include "daemon_config.hpp"
+#include "ix_remote.hpp"
 #include "../src/func/hwbp_aim.hpp"
 #include "../src/func/misc.hpp"
 #include "../src/ui/cfg.hpp"
 
-#include <json.hpp>
-#include <sys/stat.h>
-#include <unistd.h>
-#include <algorithm>
 #include <atomic>
-#include <chrono>
 #include <cstdio>
-#include <fstream>
 #include <string>
-#include <thread>
 
 namespace remote {
 
-enum class Mode { Normal = 0, Remote = 1 };
+// Loopback and Lan are both "Remote"; they differ only in where the
+// listener can be reached from. Kept as one enum so active() stays a
+// single check everywhere else.
+enum class Mode { Normal = 0, Remote = 1, RemoteLan = 2 };
 
 inline std::atomic<int>& mode_slot() {
     static std::atomic<int> slot{static_cast<int>(Mode::Normal)};
     return slot;
 }
-inline Mode mode() { return static_cast<Mode>(mode_slot().load(std::memory_order_acquire)); }
-inline bool active() { return mode() == Mode::Remote; }
-
-inline const char* control_path() {
-    return "/data/adb/modules/hardwarebt_mods/webroot/control.json";
-}
-inline const char* status_path() {
-    return "/data/adb/modules/hardwarebt_mods/webroot/status.json";
-}
+inline Mode mode()   { return static_cast<Mode>(mode_slot().load(std::memory_order_acquire)); }
+inline bool active() { return mode() != Mode::Normal; }
+inline bool lan()    { return mode() == Mode::RemoteLan; }
 
 // ------------------------------------------------------------
-// Asked after login: Remote or Normal
+// Asked after login: Normal, Remote, or Remote over Wi-Fi
 // ------------------------------------------------------------
 // Same rule as the driver and HUD-style questions: with a terminal on
 // stdin it asks, and with no tty (the module daemon starts the client
 // with stdin on /dev/null) it takes config.json's "control_mode"
-// instead, because there is nobody there to answer. Default is Normal
-// in every ambiguous case -- an unanswered question must not be what
-// switches a build into remote control.
+// instead, because there is nobody there to answer.
+//
+// Default is Normal in every ambiguous case -- an EOF, a missing field, a
+// typo, or any value other than the exact strings below. An unanswered
+// question must not be what puts a build under remote control, and it
+// certainly must not be what opens a port to the network.
 inline Mode prompt() {
-    if (!daemon_config::stdin_is_interactive()) {
-        const std::string& fromConfig = daemon_config::get().control_mode;
-        const Mode m = (fromConfig == "remote") ? Mode::Remote : Mode::Normal;
+    auto commit = [](Mode m) {
         mode_slot().store(static_cast<int>(m), std::memory_order_release);
         return m;
+    };
+
+    if (!daemon_config::stdin_is_interactive()) {
+        const std::string& fromConfig = daemon_config::get().control_mode;
+        if (fromConfig == "remote_lan") return commit(Mode::RemoteLan);
+        if (fromConfig == "remote")     return commit(Mode::Remote);
+        return commit(Mode::Normal);
     }
 
     std::puts("\nControl:");
-    std::puts("  1) Normal (on-device menu only)");
-    std::puts("  2) Remote (WebUI drives it too)");
+    std::puts("  1) Normal  (on-device menu only)");
+    std::puts("  2) Remote  (link on this device only)");
+    std::puts("  3) Remote  (link on this Wi-Fi -- another phone can open it)");
     char line[64];
     while (true) {
-        std::printf("Control [1-2]: ");
+        std::printf("Control [1-3]: ");
         std::fflush(stdout);
         if (!std::fgets(line, sizeof(line), stdin)) break;   // EOF -> Normal
         const char* p = line;
         while (*p == ' ' || *p == '\t') ++p;
-        if (*p == '1') { mode_slot().store(static_cast<int>(Mode::Normal), std::memory_order_release); return Mode::Normal; }
-        if (*p == '2') { mode_slot().store(static_cast<int>(Mode::Remote), std::memory_order_release); return Mode::Remote; }
-        std::puts("Invalid choice; enter 1 or 2.");
+        if (*p == '1') return commit(Mode::Normal);
+        if (*p == '2') return commit(Mode::Remote);
+        if (*p == '3') return commit(Mode::RemoteLan);
+        std::puts("Invalid choice; enter 1, 2 or 3.");
     }
-    mode_slot().store(static_cast<int>(Mode::Normal), std::memory_order_release);
-    return Mode::Normal;
+    return commit(Mode::Normal);
 }
 
 // ------------------------------------------------------------
-// Control-file trust check
+// The control list
 // ------------------------------------------------------------
-// Only a root-owned, non-symlink, regular file that no one but root can
-// write is parsed. lstat (not stat) is deliberate: it reports on the
-// path itself, so a symlink planted at that path is seen as a symlink
-// and rejected rather than quietly followed to wherever it points.
-// Group- and world-writable are refused too, so loosening the mode on
-// the module directory does not silently become a way in.
-inline bool trustworthy(const char* path) {
-    struct stat st{};
-    if (::lstat(path, &st) != 0)      return false;
-    if (!S_ISREG(st.st_mode))         return false;   // symlink, dir, fifo, ...
-    if (st.st_uid != 0)               return false;   // must be root-owned
-    if (st.st_mode & (S_IWGRP | S_IWOTH)) return false;
-    return true;
-}
-
+// Every entry is a getter, a setter and a licence gate. Getters and
+// setters are capture-less lambdas so they convert to plain function
+// pointers -- no allocation, and nothing captured that could dangle.
+//
+// The aim and misc getters/setters go through controller().settings() and
+// configure() rather than touching a variable, because those engines hand
+// out a COPY of their settings. Writing into that copy would change
+// nothing; configure() is what publishes it.
 namespace detail {
 
-template <typename T>
-inline T clampv(T v, T lo, T hi) { return std::max(lo, std::min(hi, v)); }
+inline void register_controls() {
+    ix_remote_clear();
 
-inline bool get_bool(const nlohmann::json& o, const char* key, bool& out) {
-    if (!o.contains(key) || !o[key].is_boolean()) return false;
-    out = o[key].get<bool>();
-    return true;
-}
+    // ── Aim ────────────────────────────────────────────────
+    ix_remote_add("aimbot", "Aim", "Aimbot", IXC_BOOL,
+        []{ return hwbp_aim::controller().settings().x ? 1.0f : 0.0f; },
+        [](float v){ auto s = hwbp_aim::controller().settings();
+                     s.x = (v > 0.5f);
+                     hwbp_aim::controller().configure(s); },
+        ix_feat_aim);
 
-// Aim group. Gated on the licence's aim feature, same as the menu page.
-inline void apply_aim(const nlohmann::json& j) {
-    if (!j.contains("aim") || !j["aim"].is_object()) return;
-    if (!ix_feat_aim()) return;
-    const auto& a = j["aim"];
+    ix_remote_add("silent_collider", "Aim", "Silent Collider", IXC_BOOL,
+        []{ return hwbp_aim::controller().settings().y ? 1.0f : 0.0f; },
+        [](float v){ auto s = hwbp_aim::controller().settings();
+                     s.y = (v > 0.5f);
+                     hwbp_aim::controller().configure(s); },
+        ix_feat_aim);
 
-    auto s = hwbp_aim::controller().settings();
-    bool b = false;
-    if (get_bool(a, "aimbot", b))          s.x = b;
-    if (get_bool(a, "silent_collider", b)) s.y = b;
-    if (get_bool(a, "draw_fov", b))        s.draw_fov = b;
-    // bone: 0 Head, 1 Neck, 2 Chest, 3 Body, 4 Legit. Anything outside
-    // that is dropped rather than clamped -- a request for bone 9 is a
-    // malformed request, not a request for Legit.
-    if (a.contains("bone") && a["bone"].is_number_integer()) {
-        const int bone = a["bone"].get<int>();
-        if (bone >= 0 && bone <= 4) {
-            s.bone = bone;
-            cfg::aim::target_position = bone;   // func/silent.hpp reads this one
-        }
-    }
-    if (a.contains("fov") && a["fov"].is_number())
-        s.fov = clampv(a["fov"].get<float>(), 10.f, 2000.f);
-    if (a.contains("range") && a["range"].is_number())
-        s.range = clampv(a["range"].get<float>(), 1.f, 1000.f);
-    hwbp_aim::controller().configure(s);
-}
+    ix_remote_add("draw_fov", "Aim", "Draw FOV Circle", IXC_BOOL,
+        []{ return hwbp_aim::controller().settings().draw_fov ? 1.0f : 0.0f; },
+        [](float v){ auto s = hwbp_aim::controller().settings();
+                     s.draw_fov = (v > 0.5f);
+                     hwbp_aim::controller().configure(s); },
+        ix_feat_aim);
 
-// ESP group. Gated on the licence's ESP feature.
-inline void apply_esp(const nlohmann::json& j) {
-    if (!j.contains("esp") || !j["esp"].is_object()) return;
-    if (!ix_feat_esp()) return;
-    const auto& e = j["esp"];
+    // Target bone. Writes cfg::aim::target_position as well, because
+    // func/silent.hpp reads that one rather than the engine's copy --
+    // exactly what the menu does when the selector moves.
+    ix_remote_add("bone", "Aim", "Target Bone", IXC_ENUM,
+        []{ return (float)hwbp_aim::controller().settings().bone; },
+        [](float v){ int b = (int)(v + 0.5f);
+                     if (b < 0 || b > 4) return;      // malformed, not clamped
+                     auto s = hwbp_aim::controller().settings();
+                     s.bone = b;
+                     hwbp_aim::controller().configure(s);
+                     cfg::aim::target_position = b; },
+        ix_feat_aim, 0.0f, 4.0f, 1.0f, nullptr, nullptr,
+        R"([{"label":"Head","value":0},{"label":"Neck","value":1},)"
+        R"({"label":"Chest","value":2},{"label":"Body","value":3},)"
+        R"({"label":"Legit","value":4}])");
 
-    get_bool(e, "box",       cfg::esp::box);
-    get_bool(e, "line",      cfg::esp::line);
-    get_bool(e, "info_bar",  cfg::esp::info_bar);
-    get_bool(e, "skeleton",  cfg::esp::skeleton);
-    get_bool(e, "health",    cfg::esp::health);
-    get_bool(e, "distance",  cfg::esp::distance);
-    get_bool(e, "weapon",    cfg::esp::weapon);
-    get_bool(e, "bot_tag",   cfg::esp::bot_tag);
-    get_bool(e, "tracer",    cfg::esp::tracer);
-    get_bool(e, "crosshair", cfg::esp::crosshair);
-    get_bool(e, "fov_circle",cfg::esp::fov_circle);
-    get_bool(e, "name",      cfg::esp::name);
-    get_bool(e, "head_dot",  cfg::esp::head_dot);
-    if (e.contains("max_range") && e["max_range"].is_number())
-        cfg::esp::max_range = clampv(e["max_range"].get<float>(), 1.f, 1000.f);
-}
+    ix_remote_add("fov", "Aim", "FOV", IXC_FLOAT,
+        []{ return hwbp_aim::controller().settings().fov; },
+        [](float v){ auto s = hwbp_aim::controller().settings();
+                     s.fov = v;
+                     hwbp_aim::controller().configure(s); },
+        ix_feat_aim, 10.0f, 2000.0f, 5.0f, "px");
 
-// Misc group. Gated on the licence's exploit feature, same as the menu's
-// Misc page.
-inline void apply_misc(const nlohmann::json& j) {
-    if (!j.contains("misc") || !j["misc"].is_object()) return;
-    if (!ix_feat_exploit()) return;
-    const auto& m = j["misc"];
+    ix_remote_add("range", "Aim", "Range", IXC_FLOAT,
+        []{ return hwbp_aim::controller().settings().range; },
+        [](float v){ auto s = hwbp_aim::controller().settings();
+                     s.range = v;
+                     hwbp_aim::controller().configure(s); },
+        ix_feat_aim, 1.0f, 1000.0f, 1.0f, "m");
 
-    auto s = misc::controller().settings();
-    get_bool(m, "no_reload",   s.no_reload);
-    get_bool(m, "no_recoil",   s.no_recoil);
-    get_bool(m, "ghost_hack",  s.ghost_hack);
-    get_bool(m, "ghost_float", s.ghost_float);
-    misc::controller().configure(s);
-}
+    // ── ESP ────────────────────────────────────────────────
+    // Plain globals, so these read and write directly.
+    #define HWBT_ESP_BOOL(id, label, var)                      \
+        ix_remote_add(id, "ESP", label, IXC_BOOL,               \
+            []{ return (var) ? 1.0f : 0.0f; },                 \
+            [](float v){ (var) = (v > 0.5f); },                \
+            ix_feat_esp)
 
-inline void write_status() {
-    const auto aim  = hwbp_aim::controller().settings();
-    const auto misc_s = misc::controller().settings();
+    HWBT_ESP_BOOL("esp_box",       "Box",        cfg::esp::box);
+    HWBT_ESP_BOOL("esp_line",      "Line",       cfg::esp::line);
+    HWBT_ESP_BOOL("esp_info_bar",  "Info Bar",   cfg::esp::info_bar);
+    HWBT_ESP_BOOL("esp_skeleton",  "Skeleton",   cfg::esp::skeleton);
+    HWBT_ESP_BOOL("esp_health",    "Health",     cfg::esp::health);
+    HWBT_ESP_BOOL("esp_distance",  "Distance",   cfg::esp::distance);
+    HWBT_ESP_BOOL("esp_weapon",    "Weapon",     cfg::esp::weapon);
+    HWBT_ESP_BOOL("esp_bot_tag",   "Bot Tag",    cfg::esp::bot_tag);
+    HWBT_ESP_BOOL("esp_tracer",    "Tracer",     cfg::esp::tracer);
+    HWBT_ESP_BOOL("esp_crosshair", "Crosshair",  cfg::esp::crosshair);
+    HWBT_ESP_BOOL("esp_fov_circle","FOV Circle", cfg::esp::fov_circle);
+    HWBT_ESP_BOOL("esp_name",      "Name",       cfg::esp::name);
+    HWBT_ESP_BOOL("esp_head_dot",  "Head Dot",   cfg::esp::head_dot);
+    #undef HWBT_ESP_BOOL
 
-    nlohmann::json j;
-    j["mode"] = active() ? "remote" : "normal";
-    j["aim"] = {
-        {"aimbot", aim.x}, {"silent_collider", aim.y},
-        {"bone", aim.bone}, {"fov", aim.fov}, {"range", aim.range},
-        {"draw_fov", aim.draw_fov}
-    };
-    j["esp"] = {
-        {"box", cfg::esp::box}, {"line", cfg::esp::line},
-        {"info_bar", cfg::esp::info_bar}, {"skeleton", cfg::esp::skeleton},
-        {"health", cfg::esp::health}, {"distance", cfg::esp::distance},
-        {"weapon", cfg::esp::weapon}, {"bot_tag", cfg::esp::bot_tag},
-        {"tracer", cfg::esp::tracer}, {"crosshair", cfg::esp::crosshair},
-        {"fov_circle", cfg::esp::fov_circle}, {"name", cfg::esp::name},
-        {"head_dot", cfg::esp::head_dot}, {"max_range", cfg::esp::max_range}
-    };
-    j["misc"] = {
-        {"no_reload", misc_s.no_reload}, {"no_recoil", misc_s.no_recoil},
-        {"ghost_hack", misc_s.ghost_hack}, {"ghost_float", misc_s.ghost_float}
-    };
-    // Which groups the licence actually allows, so the WebUI can grey out
-    // what it cannot turn on instead of appearing to fail silently.
-    j["allowed"] = {
-        {"aim", ix_feat_aim()}, {"esp", ix_feat_esp()}, {"exploit", ix_feat_exploit()}
-    };
+    ix_remote_add("esp_max_range", "ESP", "Max Range", IXC_FLOAT,
+        []{ return cfg::esp::max_range; },
+        [](float v){ cfg::esp::max_range = v; },
+        ix_feat_esp, 1.0f, 1000.0f, 1.0f, "m");
 
-    // Written to a temp file in the same directory and renamed over the
-    // real one, so the WebUI never reads a half-written file.
-    const std::string tmp = std::string(status_path()) + ".tmp";
-    {
-        std::ofstream out(tmp, std::ios::trunc);
-        if (!out.good()) return;
-        out << j.dump(2);
-    }
-    ::chmod(tmp.c_str(), 0644);
-    if (::rename(tmp.c_str(), status_path()) != 0) ::unlink(tmp.c_str());
-}
+    // ── Misc ───────────────────────────────────────────────
+    #define HWBT_MISC_BOOL(id, label, field)                           \
+        ix_remote_add(id, "Misc", label, IXC_BOOL,                     \
+            []{ return misc::controller().settings().field ? 1.0f : 0.0f; }, \
+            [](float v){ auto s = misc::controller().settings();       \
+                         s.field = (v > 0.5f);                         \
+                         misc::controller().configure(s); },           \
+            ix_feat_exploit)
 
-inline void poll_loop() {
-    time_t last_mtime = 0;
-    off_t  last_size  = -1;
-    bool   warned     = false;
-    int    status_ticks = 0;
+    HWBT_MISC_BOOL("no_reload",   "No Reload",   no_reload);
+    HWBT_MISC_BOOL("no_recoil",   "No Recoil",   no_recoil);
+    HWBT_MISC_BOOL("ghost_hack",  "Ghost Hack",  ghost_hack);
+    HWBT_MISC_BOOL("ghost_float", "Ghost Float", ghost_float);
+    #undef HWBT_MISC_BOOL
 
-    while (true) {
-        struct stat st{};
-        const bool present = (::lstat(control_path(), &st) == 0);
-
-        if (present && !trustworthy(control_path())) {
-            if (!warned) {
-                warned = true;
-                // No detail about what failed -- that is a hint for
-                // whoever planted it. The operator can see the file.
-                std::puts("Remote: control file rejected.");
-            }
-        } else if (present) {
-            warned = false;
-            // Only re-read when it actually changed, so the on-device
-            // menu stays usable in Remote mode: between WebUI edits
-            // nothing is pushed back over what was set locally.
-            if (st.st_mtime != last_mtime || st.st_size != last_size) {
-                last_mtime = st.st_mtime;
-                last_size  = st.st_size;
-                nlohmann::json j;
-                bool ok = false;
-                try {
-                    std::ifstream in(control_path());
-                    if (in.good()) { in >> j; ok = j.is_object(); }
-                } catch (...) {
-                    ok = false;   // malformed: keep the last good state
-                }
-                if (ok) {
-                    apply_aim(j);
-                    apply_esp(j);
-                    apply_misc(j);
-                    write_status();
-                    status_ticks = 0;
-                }
-            }
-        }
-
-        // Refresh status every ~3s even with no control change, so the
-        // WebUI reflects what the on-device menu did too.
-        if (++status_ticks >= 6) { write_status(); status_ticks = 0; }
-        std::this_thread::sleep_for(std::chrono::milliseconds(500));
-    }
+    // No info rows are published. INX's page shows licence and feature
+    // detail there; this build deliberately does not, for the same reason
+    // the startup banner no longer reports the offset system or which
+    // features are unlocked -- that is not something to put on a page
+    // anyone holding the link can load.
 }
 
 } // namespace detail
 
-// Starts the poller, and only in Remote mode. In Normal mode this does
-// nothing at all: no thread, no file reads, no status writes, so the
-// control file is inert even if one is sitting there.
-inline void start() {
+// ------------------------------------------------------------
+// Start
+// ------------------------------------------------------------
+// licenceKey is the key this client already verified with the server. It
+// is the page's password: ix_remote_set_key("") means nobody can log in
+// at all, which is the right answer whenever the key is not known.
+inline void start(const std::string& licenceKey) {
     if (!active()) {
         std::puts("Control: on-device menu");
         return;
     }
-    // Remote mode is a module feature: both files live in the module's
-    // webroot, which is also what the WebUI serves. Started by hand
-    // without the module installed there is no directory to talk
-    // through, so say that plainly instead of running a poller that can
-    // never see a control file.
-    struct stat dir{};
-    const char* webroot = "/data/adb/modules/hardwarebt_mods/webroot";
-    if (::stat(webroot, &dir) != 0 || !S_ISDIR(dir.st_mode)) {
-        std::puts("Control: Remote selected, but the module is not installed -- using the on-device menu");
+
+    // "N/A" is what getLicenseKey() returns when it has nothing, and it
+    // must never become the page's password -- it would be a password
+    // anyone could guess. Treated as no key at all.
+    const bool haveKey = !licenceKey.empty() && licenceKey != "N/A";
+    if (!haveKey) {
+        std::puts("Control: remote needs a verified key -- using the on-device menu");
         mode_slot().store(static_cast<int>(Mode::Normal), std::memory_order_release);
         return;
     }
-    detail::write_status();
-    static std::thread worker(detail::poll_loop);
-    worker.detach();
-    std::puts("Control: WebUI (on-device menu still works)");
+
+    detail::register_controls();
+    ix_remote_set_key(licenceKey);
+
+    const IxRemoteScope scope = lan() ? IxRemoteScope::Lan : IxRemoteScope::Loopback;
+    if (!ix_remote_start(scope)) {
+        // Port busy (a second instance, or the INX daemon already on
+        // 8787) or the kernel refused randomness for the token. Either
+        // way there is no usable server, so fall back rather than leave
+        // the session believing it has remote control.
+        std::puts("Control: remote server could not start -- using the on-device menu");
+        mode_slot().store(static_cast<int>(Mode::Normal), std::memory_order_release);
+        return;
+    }
+
+    const std::string url = ix_remote_url();
+    if (url.empty()) {
+        // Lan was asked for but the device has no address on a network,
+        // so any link printed would point nowhere.
+        ix_remote_stop();
+        std::puts("Control: no network address for the remote link -- using the on-device menu");
+        mode_slot().store(static_cast<int>(Mode::Normal), std::memory_order_release);
+        return;
+    }
+
+    std::puts("\nControl: remote (the on-device menu still works)");
+    std::printf("  Open: %s\n", url.c_str());
+    std::puts("  Log in on that page with your licence key.");
+    if (lan())
+        std::puts("  Reachable from this Wi-Fi. The link and the key are both needed.");
+    else
+        std::puts("  Reachable from this device only.");
+}
+
+// Applied once per frame on the render thread, so the control variables
+// are only ever written from the thread that owns them. A no-op in Normal
+// mode and whenever nothing is queued.
+inline void apply() {
+    if (!active()) return;
+    ix_remote_apply();
 }
 
 } // namespace remote
