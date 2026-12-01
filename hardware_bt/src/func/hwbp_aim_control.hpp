@@ -17,8 +17,17 @@ struct Settings {
     //                        onto the head collider at the instant the
     //                        game's own raycast runs; does not move the
     //                        aim. One breakpoint each, so both can be on.
-    bool x=false, y=false, fire_check=true, draw_fov=true;
-    int x_option=0, y_option=0, bone=0;
+    // Defaults: Silent Collider on, Body, FOV 200.
+    //   y=true    Silent Collider is the one that decides where a bullet
+    //             lands, so it is the one turned on. Aimbot (x) stays off
+    //             -- it moves the visible aim, which was not asked for.
+    //   bone=3    Body: every shot on the chest, 100% body, no head. (4
+    //             would be Legit, the 70/30 mix -- not this.)
+    //   fov=200   already the default, left as it is.
+    // bone must stay in step with cfg::aim::target_position, which
+    // main.cpp syncs into this struct after cfg::load_config().
+    bool x=false, y=true, fire_check=true, draw_fov=true;
+    int x_option=0, y_option=0, bone=3;
     float fov=200, range=250, lead_ms=0;   // lead unused: X and Y both aim at the real sample
 };
 struct Point {uint64_t rva=0; bool quaternion=false;};

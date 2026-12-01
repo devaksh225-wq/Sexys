@@ -13,7 +13,7 @@ namespace esp {
     inline bool  line         = false;
     inline bool  box          = true;
     inline bool  info_bar     = true;
-    inline bool  skeleton     = false;
+    inline bool  skeleton     = true;
     inline bool  health       = true;
     inline bool  distance     = true;
     inline bool  weapon       = true;
@@ -107,7 +107,7 @@ namespace aim {
     inline float head_bias        = 0.0f;
     inline float horizontal_bias  = 0.0f;
     inline bool  scope_safeguard  = true;
-    inline int   target_position  = 0;
+    inline int   target_position  = 3;   // Body -- see Settings::bone
     inline bool  target_knocked   = false;
 }
 
