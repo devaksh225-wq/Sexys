@@ -12,6 +12,7 @@
 #include "func/esp.hpp"
 #include "func/silent.hpp"
 #include "func/hwbp_aim.hpp"   // target-bone sync after cfg::load_config()
+#include "remote_control.hpp"  // Remote/Normal control, asked after login
 #include "func/volume_key.hpp"
 #include "game/ServerOffsets.hpp"
 #include "daemon_config.hpp"
@@ -159,6 +160,12 @@ int main() {
         Offsets::Nullify();
     }
 
+    // Asked right after login, before anything else is set up: does the
+    // WebUI drive the features too, or is the on-device menu the only
+    // thing that does. Only the answer is taken here -- the poller is
+    // started further down, once the controllers and offsets are up.
+    remote::prompt();
+
     if(!select_version())return 1;
 
     // Static profile is loaded; now let the server's offset set override
@@ -228,6 +235,10 @@ int main() {
             aim_engine.configure(aim_settings);
         }
     }
+
+    // Remote mode only: starts the control-file poller. In Normal mode
+    // this starts no thread and reads no file (see remote_control.hpp).
+    remote::start();
 
     static uint32_t s_frame_ticker = 0;
 

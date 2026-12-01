@@ -42,6 +42,60 @@
     </section>
 
     <section class="card">
+      <h2>Control Mode</h2>
+      <select id="mode-select">
+        <option value="normal">Normal (on-device menu only)</option>
+        <option value="remote">Remote (control from here)</option>
+      </select>
+      <button id="save-mode-btn" class="btn btn-primary">Save Control Mode</button>
+      <p class="hint">Asked at startup when launched from a terminal. Saved here for daemon starts. Takes effect on restart.</p>
+    </section>
+
+    <section class="card" id="remote-card">
+      <h2>Remote Control <span id="remote-state" class="pill pill-unknown">-</span></h2>
+      <p class="hint" id="remote-note">Only applies while the client is running in Remote mode.</p>
+
+      <h3 class="sub">Aim</h3>
+      <label class="row"><input type="checkbox" data-rc="aim.aimbot"> Aimbot</label>
+      <label class="row"><input type="checkbox" data-rc="aim.silent_collider"> Silent Collider</label>
+      <label class="row"><input type="checkbox" data-rc="aim.draw_fov"> Draw FOV Circle</label>
+      <label class="lbl">Target Bone</label>
+      <select data-rc="aim.bone">
+        <option value="0">Head</option>
+        <option value="1">Neck</option>
+        <option value="2">Chest</option>
+        <option value="3">Body</option>
+        <option value="4">Legit (70% body / 30% head)</option>
+      </select>
+      <label class="lbl">FOV <span data-out="aim.fov"></span></label>
+      <input type="range" min="10" max="800" step="5" data-rc="aim.fov">
+      <label class="lbl">Range <span data-out="aim.range"></span></label>
+      <input type="range" min="10" max="1000" step="5" data-rc="aim.range">
+
+      <h3 class="sub">ESP</h3>
+      <label class="row"><input type="checkbox" data-rc="esp.box"> Box</label>
+      <label class="row"><input type="checkbox" data-rc="esp.line"> Line</label>
+      <label class="row"><input type="checkbox" data-rc="esp.skeleton"> Skeleton</label>
+      <label class="row"><input type="checkbox" data-rc="esp.health"> Health</label>
+      <label class="row"><input type="checkbox" data-rc="esp.name"> Name</label>
+      <label class="row"><input type="checkbox" data-rc="esp.distance"> Distance</label>
+      <label class="row"><input type="checkbox" data-rc="esp.weapon"> Weapon</label>
+      <label class="row"><input type="checkbox" data-rc="esp.bot_tag"> Bot Tag</label>
+      <label class="row"><input type="checkbox" data-rc="esp.tracer"> Tracer</label>
+      <label class="row"><input type="checkbox" data-rc="esp.crosshair"> Crosshair</label>
+      <label class="row"><input type="checkbox" data-rc="esp.head_dot"> Head Dot</label>
+
+      <h3 class="sub">Misc</h3>
+      <label class="row"><input type="checkbox" data-rc="misc.no_reload"> No Reload</label>
+      <label class="row"><input type="checkbox" data-rc="misc.no_recoil"> No Recoil</label>
+      <label class="row"><input type="checkbox" data-rc="misc.ghost_hack"> Ghost Hack</label>
+      <label class="row"><input type="checkbox" data-rc="misc.ghost_float"> Ghost Badge</label>
+
+      <button id="apply-rc-btn" class="btn btn-ok">Apply</button>
+      <button id="refresh-rc-btn" class="btn">Refresh from client</button>
+    </section>
+
+    <section class="card">
       <h2>Service</h2>
       <div class="btn-row">
         <button id="start-btn" class="btn btn-ok">Start</button>

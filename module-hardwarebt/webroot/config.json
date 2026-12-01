@@ -3,5 +3,6 @@
     "key": "",
     "driver": "",
     "menu_open": "bar",
+    "control_mode": "normal",
     "driver_load_on_boot": false
 }
