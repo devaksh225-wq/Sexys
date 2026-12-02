@@ -281,7 +281,7 @@ inline void PageConfig() {
 
 // ── The panel ───────────────────────────────────────────────
 inline void RenderPanel() {
-    if (!bar::g_open) return;
+    if (!ui::bar::g_open) return;
 
     ImGuiIO& io = ImGui::GetIO();
 
@@ -373,7 +373,7 @@ inline void RenderPanel() {
                         ImVec2(cc.x + 5 * scale, cc.y - 5 * scale), COL_TXT_HI(230), 2.0f * scale);
             ImGui::SetCursorScreenPos(ImVec2(cc.x - cr, cc.y - cr));
             if (ImGui::InvisibleButton("##inx_close", ImVec2(cr * 2, cr * 2)))
-                bar::g_open = false;
+                ui::bar::g_open = false;
         }
 
         // Content area: inside the panel, below the header, scrollable so
