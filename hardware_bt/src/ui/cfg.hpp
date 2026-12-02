@@ -54,18 +54,21 @@ namespace esp {
     inline ImVec4 box_visible  = ImVec4(1.0f, 1.0f, 1.0f, 1.0f);
 
     // ── Visible Check (the red/green cover view) ───────────
-    // On: the box is GREEN when the enemy can be seen and RED when the
-    // enemy is behind cover, overriding every other box colour mode so the
-    // answer is never ambiguous.
+    // NOT CURRENTLY WIRED TO ANYTHING. The field and its save/load are
+    // kept so an existing config file still parses, but no control sets
+    // it and ESP does not read it.
     //
-    // What drives it, stated plainly: the game's own avatar visibility
-    // flag (Offsets::IsVisible), which is the only visibility signal this
-    // build actually has verified. It is a renderer/culling flag, NOT a
-    // physics raycast -- an occluded character generally gets culled, so in
-    // practice it tracks cover closely, but it is the engine's answer to
-    // "is this being drawn", not a traced line from the muzzle. A real
-    // raycast would need the game's raycast FUNCTION address, which is not
-    // verified for this build, and inventing one is not on.
+    // The first attempt drove it from Offsets::IsVisible and the result
+    // was every box green. That flag is the avatar's renderer/frustum
+    // visibility -- an enemy behind a gloo wall, a wall or a house is
+    // still inside the frustum and still being rendered, so it reads
+    // visible. It answers "is this being drawn", never "can a bullet
+    // reach this player", so it cannot drive a cover view.
+    //
+    // To do it properly, one of these is needed and neither is invented
+    // here: the game's physics raycast FUNCTION (address + signature) so
+    // a ray can be cast per enemy, or a verified per-character
+    // LOS/"spotted" offset from the panel. See func/esp.hpp.
     inline bool   visible_check = false;
     inline ImVec4 visible_yes   = ImVec4(0.15f, 1.0f, 0.25f, 1.0f);   // green: hittable
     inline ImVec4 visible_no    = ImVec4(1.0f, 0.15f, 0.15f, 1.0f);   // red: behind cover

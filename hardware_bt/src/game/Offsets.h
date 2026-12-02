@@ -59,6 +59,13 @@ namespace Offsets {
     inline uintptr_t IsVisible           = 0x0;
     inline uintptr_t Avatar_IsVisible    = 0x0;
     inline uintptr_t UmaData             = 0x0;
+    // Avatar-level dead/inactive flag, read off the UmaData object. This is
+    // SEPARATE from Player_IsDead on the player itself: hook.h checks both
+    // and a character whose avatar goes inactive (an ability state) trips
+    // this one while the player's own flag stays clear. The panel already
+    // sends it as "UmaDataDead"; this build simply never read it, which is
+    // where ghost boxes came from.
+    inline uintptr_t UmaDataDead         = 0x0;
     inline uintptr_t Avatar_Data         = 0x0;
     inline uintptr_t UmaData_IsTeam      = 0x81;
     inline uintptr_t Avatar_Data_IsTeam  = 0x81;
@@ -190,6 +197,7 @@ namespace Offsets {
         IsVisible           = 0;
         Avatar_IsVisible    = 0;
         UmaData             = 0;
+        UmaDataDead         = 0;
         Avatar_Data         = 0;
         UmaData_IsTeam      = 0;
         Avatar_Data_IsTeam  = 0;

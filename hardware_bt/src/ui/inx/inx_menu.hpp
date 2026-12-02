@@ -211,11 +211,6 @@ inline void PageEsp() {
     ImGui::Checkbox1("Info Bar", &cfg::esp::info_bar);
 
     ImGui::Dummy(ImVec2(0.0f, 10.0f * g_scale));
-    Heading("Visible Check");
-    ImGui::Checkbox1("Visible Check", &cfg::esp::visible_check);
-    Note("Green: can be hit.  Red: behind cover.");
-
-    ImGui::Dummy(ImVec2(0.0f, 10.0f * g_scale));
     Heading("Range");
     ImGui::SetNextItemWidth(300.0f * g_scale);
     ImGui::SliderFloat("Max Range", &cfg::esp::max_range, 1.0f, 1000.0f, "%.0f m");

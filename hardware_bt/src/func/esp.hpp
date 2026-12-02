@@ -235,18 +235,26 @@ namespace func::esp {
             ImVec2 br(bx + bw, by + bh);
             float cx = p.Head.x; // hx in hook.h -- the line/tracer origin point
 
-            // Visible Check wins over every other colour mode when it is
-            // on: green means the enemy can be seen and shot, red means
-            // behind cover. Deliberately bypasses ix_box_color(), because
-            // an HP or distance gradient on top of it would muddy the one
-            // thing the colour is there to tell you. See cfg.hpp for what
-            // actually drives this (the engine's visibility flag, not a
-            // physics raycast).
-            const ImU32 col_box = cfg::esp::visible_check
-                ? ImGui::ColorConvertFloat4ToU32(p.isVisible ? cfg::esp::visible_yes
-                                                             : cfg::esp::visible_no)
-                : ix_box_color(p.isKnocked, p.curHP, p.maxHP, p.distance,
-                               p.isVisible ? col_box_visible : col_box_default);
+            // Visible Check is DELIBERATELY not wired to a colour here.
+            //
+            // It was, driven by Offsets::IsVisible, and it turned every box
+            // green. That flag is the avatar's renderer/frustum visibility,
+            // which is what hook.h uses it for too (it skips an entity that
+            // is not being rendered). An enemy behind a gloo wall, a wall or
+            // a house is still inside the camera frustum and still being
+            // rendered -- the wall hides them on the GPU, not in that flag --
+            // so it reads visible and the box goes green. It cannot answer
+            // "can a bullet reach this player", so it cannot drive a
+            // red/green cover view, and no amount of rewiring it will.
+            //
+            // Doing this properly needs a real line-of-sight test, which
+            // needs one of two things this build does not have: the game's
+            // physics raycast FUNCTION (address and signature) so a ray can
+            // be cast per enemy, or a verified per-character LOS/"spotted"
+            // field from the panel. Neither is guessed at here.
+            const ImU32 col_box = ix_box_color(
+                p.isKnocked, p.curHP, p.maxHP, p.distance,
+                p.isVisible ? col_box_visible : col_box_default);
 
             if (cfg::esp::box) {
                 // hook.h's exact box style: a plain white outline rect first,

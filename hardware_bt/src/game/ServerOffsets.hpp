@@ -72,6 +72,7 @@ inline Report apply() {
     take(Offsets::IsVisible,            P.IsVisible,     report);
     if (P.IsVisible) Offsets::Avatar_IsVisible = P.IsVisible;
     take(Offsets::UmaData,              P.UmaData,       report);
+    take(Offsets::UmaDataDead,          P.UmaDataDead,   report);
     if (P.UmaData) Offsets::Avatar_Data = P.UmaData;
 
     // ---- Camera / view ----

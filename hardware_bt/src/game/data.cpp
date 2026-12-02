@@ -824,6 +824,25 @@ namespace data {
             const auto teamFlag=rpm<uint8_t>(umaData + Offsets::Avatar_Data_IsTeam);
             if(teamFlag!=0){chain.reject(offset_chain_debug::Team,enemy,teamFlag,Offsets::Avatar_Data_IsTeam);continue;}
 
+            // GHOST ESP, the real cause.
+            // hook.h checks TWO dead flags and this build only checked one.
+            // This is the avatar-level one, read off UmaData -- a character
+            // whose avatar goes inactive during an ability trips this while
+            // Player_IsDead on the player object stays clear. hook.h drops
+            // the entity (and erases it from its tracker); this build kept
+            // drawing a box, which is the ESP that stays on a player the
+            // game has stopped showing.
+            // Guarded on the offset being present: it comes from the licence
+            // like the rest, and at 0 this would read umaData+0, the object
+            // header, and reject everyone.
+            if (Offsets::UmaDataDead) {
+                const auto umaDead = rpm<uint8_t>(umaData + Offsets::UmaDataDead);
+                if (umaDead != 0) {
+                    chain.reject(offset_chain_debug::Dead,enemy,umaDead,Offsets::UmaDataDead);
+                    continue;
+                }
+            }
+
             const auto deadFlag=rpm<uint8_t>(enemy + Offsets::Player_IsDead);
             if(deadFlag!=0){chain.reject(offset_chain_debug::Dead,enemy,deadFlag,Offsets::Player_IsDead);continue;}
 
@@ -836,6 +855,12 @@ namespace data {
                 if (maybeDead && rpm<int>(maybeDead + Offsets::isKnocked) == 8)
                     isKnocked = true;
             }
+            // hook.h drops a knocked player outright (g_Tracked.erase, then
+            // continue) rather than drawing them. This build kept them with
+            // a flag and drew a box over someone crawling on the floor,
+            // which reads as a ghost too. Matching hook.h, since the ask was
+            // the same ESP it draws.
+            if (isKnocked) { chain.reject(offset_chain_debug::Dead,enemy,1,0); continue; }
 
             auto camTF = rpm<uint64_t>(enemy + Offsets::MainCameraTransform);
             if (!is_valid_ptr(camTF)) {chain.reject(offset_chain_debug::CameraTransform,enemy,camTF,Offsets::MainCameraTransform);continue;}
