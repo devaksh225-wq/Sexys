@@ -198,6 +198,7 @@ inline void register_controls() {
     HWBT_ESP_BOOL("esp_fov_circle","FOV Circle", cfg::esp::fov_circle);
     HWBT_ESP_BOOL("esp_name",      "Name",       cfg::esp::name);
     HWBT_ESP_BOOL("esp_head_dot",  "Head Dot",   cfg::esp::head_dot);
+    HWBT_ESP_BOOL("esp_visible_chk","Visible Check", cfg::esp::visible_check);
     #undef HWBT_ESP_BOOL
 
     ix_remote_add("esp_max_range", "ESP", "Max Range", IXC_FLOAT,

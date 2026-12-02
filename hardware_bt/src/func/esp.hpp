@@ -235,9 +235,18 @@ namespace func::esp {
             ImVec2 br(bx + bw, by + bh);
             float cx = p.Head.x; // hx in hook.h -- the line/tracer origin point
 
-            const ImU32 col_box = ix_box_color(
-                p.isKnocked, p.curHP, p.maxHP, p.distance,
-                p.isVisible ? col_box_visible : col_box_default);
+            // Visible Check wins over every other colour mode when it is
+            // on: green means the enemy can be seen and shot, red means
+            // behind cover. Deliberately bypasses ix_box_color(), because
+            // an HP or distance gradient on top of it would muddy the one
+            // thing the colour is there to tell you. See cfg.hpp for what
+            // actually drives this (the engine's visibility flag, not a
+            // physics raycast).
+            const ImU32 col_box = cfg::esp::visible_check
+                ? ImGui::ColorConvertFloat4ToU32(p.isVisible ? cfg::esp::visible_yes
+                                                             : cfg::esp::visible_no)
+                : ix_box_color(p.isKnocked, p.curHP, p.maxHP, p.distance,
+                               p.isVisible ? col_box_visible : col_box_default);
 
             if (cfg::esp::box) {
                 // hook.h's exact box style: a plain white outline rect first,

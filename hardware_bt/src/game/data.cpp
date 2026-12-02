@@ -441,16 +441,46 @@ namespace data {
 
     static int readPlayerName(uint64_t player, char* buf, size_t buflen) {
         buf[0] = 0;
+        if (!Offsets::Player_Name) return 0;
         auto sp = rpm<uint64_t>(player + Offsets::Player_Name);
         if (!sp || sp < 0x10000) return 0;
         int len = rpm<int>(sp + 0x10);
-        if (len <= 0 || len > 64) return 0;
-        uint16_t utf16[65]; if (len > 64) len = 64;
+        if (len <= 0) return 0;
+        // Truncate a long nickname instead of refusing it. This used to be
+        // `len > 64 -> return 0`, so a player with a long name got NO name
+        // at all rather than a shortened one.
+        if (len > 64) len = 64;
+        uint16_t utf16[65];
         if (!mem_read(sp + 0x14, utf16, len * 2)) return 0;
         int n = 0;
         for (int i = 0; i < len && n < (int)buflen - 1; i++) {
             uint16_t c = utf16[i];
-            if (c < 0x20 || c > 0x7E) continue;
+            // Keep anything the ESP font can actually draw. This used to be
+            // `c < 0x20 || c > 0x7E -> continue`, i.e. printable ASCII only
+            // -- which is why names did not show: Free Fire nicknames are
+            // full of Latin-Extended, Cyrillic, Vietnamese and decorative
+            // characters, and a nickname made entirely of those filtered
+            // down to an empty string, after which the draw path's
+            // `p.name[0]` check drew nothing at all. It also made the
+            // two-byte and three-byte UTF-8 branches below dead code.
+            //
+            // The ranges here are exactly the ones draw.cpp loads into the
+            // font (kRange): keeping a character the font has no glyph for
+            // would just draw a blank, which is the same bug wearing a
+            // different hat.
+            if (c < 0x20 || c == 0x7F) continue;                 // control
+            if (c >= 0xD800 && c <= 0xDFFF) continue;            // lone surrogate -> invalid UTF-8
+            const bool renderable =
+                (c <= 0x00FF) ||
+                (c >= 0x0100 && c <= 0x024F) ||                  // Latin Ext-A/B
+                (c >= 0x0300 && c <= 0x036F) ||                  // combining diacritics
+                (c >= 0x0400 && c <= 0x04FF) ||                  // Cyrillic
+                (c >= 0x1E00 && c <= 0x1EFF) ||                  // Vietnamese
+                (c >= 0x2000 && c <= 0x214F) ||                  // punctuation..letterlike
+                (c >= 0x2190 && c <= 0x21FF) ||                  // arrows
+                (c >= 0x2500 && c <= 0x257F) ||                  // box drawing
+                (c >= 0x25A0 && c <= 0x25FF);                    // geometric shapes
+            if (!renderable) continue;
             if (c < 0x80) buf[n++] = (char)c;
             else if (c < 0x800) {
                 if (n + 2 >= (int)buflen) break;
@@ -741,9 +771,44 @@ namespace data {
         chain.note("list=0x%llx Head=+0x%llx Feet=+0x%llx AvatarMgr=+0x%llx PhyXdata=+0x%llx",
             static_cast<unsigned long long>(entitylist),static_cast<unsigned long long>(Offsets::Head),
             static_cast<unsigned long long>(Offsets::Feet),static_cast<unsigned long long>(Offsets::AvatarManager),static_cast<unsigned long long>(Offsets::PhyXdata));
+        // GHOST ESP
+        // This loop used to walk 1000 slots of the entity list with no
+        // bound and no de-duplication, and that is where ghost boxes came
+        // from. Two separate sources:
+        //
+        //   * the real list holds at most a match's worth of players. Every
+        //     slot past the end is whatever memory happens to follow it,
+        //     and an unrelated pointer there can still satisfy the whole
+        //     filter chain below -- a valid-looking object with plausible
+        //     fields draws a box for a player who is not in the match.
+        //   * the same player pointer can appear in more than one slot (a
+        //     dictionary's stale buckets do this), and each occurrence drew
+        //     its own box, stacked on the real one.
+        //
+        // So: accepted players are de-duplicated by address, the accepted
+        // count is capped at a plausible lobby size, and the walk gives up
+        // after a long run of empty slots instead of grinding through all
+        // 1000 reading garbage.
+        constexpr int kMaxPlayers      = 64;   // Free Fire lobby is ~50
+        constexpr int kMaxEmptyRun     = 96;   // consecutive invalid slots before stopping
+        int  emptyRun = 0;
+        uint64_t seen[kMaxPlayers] = {};
+        int  seenCount = 0;
+        auto already_seen = [&](uint64_t a) {
+            for (int k = 0; k < seenCount; ++k) if (seen[k] == a) return true;
+            return false;
+        };
+
         for (int i = 0; i < 1000; i++) {
+            if (seenCount >= kMaxPlayers) break;
             uint64_t enemy = rpm<uint64_t>(entitylist + i * sizeof(uint64_t));
-            if (!is_valid_ptr(enemy) || enemy == localPlayer) {chain.reject(offset_chain_debug::InvalidEntity,enemy,enemy,0);continue;}
+            if (!is_valid_ptr(enemy) || enemy == localPlayer) {
+                if (++emptyRun >= kMaxEmptyRun) break;
+                chain.reject(offset_chain_debug::InvalidEntity,enemy,enemy,0);continue;
+            }
+            emptyRun = 0;
+            // Same player in two slots: one box, not two.
+            if (already_seen(enemy)) continue;
 
             auto avatarMgr = rpm<uint64_t>(enemy + Offsets::AvatarManager);
             if (!is_valid_ptr(avatarMgr)) {chain.reject(offset_chain_debug::AvatarManager,enemy,avatarMgr,Offsets::AvatarManager);continue;}
@@ -866,7 +931,12 @@ namespace data {
             PlayerData pd;
             readPlayerName(enemy, pd.name, sizeof(pd.name));
             pd.weaponType = readWeaponType(enemy);
-            if (!pd.name[0] && isBot) snprintf(pd.name, sizeof(pd.name), "BOT");
+            // Guaranteed non-empty. A bot gets "BOT"; a real player whose
+            // nickname read failed or filtered down to nothing gets
+            // "ENEMY" rather than no label at all -- with ESP Name on, a
+            // blank is indistinguishable from the feature being broken,
+            // which is how this looked.
+            if (!pd.name[0]) snprintf(pd.name, sizeof(pd.name), isBot ? "BOT" : "ENEMY");
             pd.addr       = enemy;
             pd.Head       = headScreen;
             pd.Toe        = feetScreen;
@@ -881,6 +951,7 @@ namespace data {
             pd.distance   = dist;
             pd.curHP      = hp;
             pd.maxHP      = 200;
+            if (seenCount < kMaxPlayers) seen[seenCount++] = enemy;
             tmp.push_back(pd);
         }
 

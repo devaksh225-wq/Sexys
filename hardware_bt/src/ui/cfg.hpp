@@ -52,6 +52,23 @@ namespace esp {
     // color) are white out of the box, matching that exactly.
     inline ImVec4 box_col      = ImVec4(1.0f, 1.0f, 1.0f, 1.0f);
     inline ImVec4 box_visible  = ImVec4(1.0f, 1.0f, 1.0f, 1.0f);
+
+    // ── Visible Check (the red/green cover view) ───────────
+    // On: the box is GREEN when the enemy can be seen and RED when the
+    // enemy is behind cover, overriding every other box colour mode so the
+    // answer is never ambiguous.
+    //
+    // What drives it, stated plainly: the game's own avatar visibility
+    // flag (Offsets::IsVisible), which is the only visibility signal this
+    // build actually has verified. It is a renderer/culling flag, NOT a
+    // physics raycast -- an occluded character generally gets culled, so in
+    // practice it tracks cover closely, but it is the engine's answer to
+    // "is this being drawn", not a traced line from the muzzle. A real
+    // raycast would need the game's raycast FUNCTION address, which is not
+    // verified for this build, and inventing one is not on.
+    inline bool   visible_check = false;
+    inline ImVec4 visible_yes   = ImVec4(0.15f, 1.0f, 0.25f, 1.0f);   // green: hittable
+    inline ImVec4 visible_no    = ImVec4(1.0f, 0.15f, 0.15f, 1.0f);   // red: behind cover
     inline ImVec4 accent       = ImVec4(0.0f, 0.90f, 1.0f, 1.0f);
     inline ImVec4 name_col     = ImVec4(1.0f, 1.0f, 1.0f, 1.0f);
     inline ImVec4 distance_col = ImVec4(0.95f, 0.95f, 0.30f, 1.0f);
@@ -170,6 +187,7 @@ inline bool save_config(const char* path = CONFIG_FILE_PATH) {
     fprintf(fp, "aim_visible_max=%.1f\n", cfg::aim::visible_max);
     fprintf(fp, "aim_fov_circle=%d\n", cfg::aim::fov_circle ? 1 : 0);
     fprintf(fp, "aim_target_position=%d\n", cfg::aim::target_position);
+    fprintf(fp, "esp_visible_check=%d\n", cfg::esp::visible_check ? 1 : 0);
     fprintf(fp, "aim_target_knocked=%d\n", cfg::aim::target_knocked ? 1 : 0);
     fprintf(fp, "aim_head_bias=%.2f\n", cfg::aim::head_bias);
     fprintf(fp, "aim_horizontal_bias=%.2f\n", cfg::aim::horizontal_bias);
@@ -236,6 +254,7 @@ inline bool load_config(const char* path = CONFIG_FILE_PATH) {
             else if (strcmp(key, "aim_visible_max") == 0 || strcmp(key, "visible_max") == 0) cfg::aim::visible_max = atof(val);
             else if (strcmp(key, "aim_fov_circle") == 0 || strcmp(key, "fov_circle") == 0) cfg::aim::fov_circle = (atoi(val) != 0);
             else if (strcmp(key, "aim_target_position") == 0 || strcmp(key, "target_position") == 0) cfg::aim::target_position = atoi(val);
+            else if (strcmp(key, "esp_visible_check") == 0) cfg::esp::visible_check = (atoi(val) != 0);
             else if (strcmp(key, "aim_target_knocked") == 0 || strcmp(key, "target_knocked") == 0) cfg::aim::target_knocked = (atoi(val) != 0);
             else if (strcmp(key, "aim_head_bias") == 0 || strcmp(key, "head_bias") == 0) cfg::aim::head_bias = atof(val);
             else if (strcmp(key, "aim_horizontal_bias") == 0 || strcmp(key, "horizontal_bias") == 0) cfg::aim::horizontal_bias = atof(val);

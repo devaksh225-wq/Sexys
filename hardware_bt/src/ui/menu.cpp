@@ -556,6 +556,11 @@ namespace ui::menu {
         wc::Checkbox("FOV Circle", &cfg::aim::fov_circle);
         ImGui::SameLine();
         wc::Checkbox("Head Dot", &cfg::esp::head_dot);
+        // Visible Check: box turns green when the enemy can be seen and
+        // red when behind cover. Overrides the other box colour modes on
+        // purpose -- see cfg.hpp for what drives it.
+        wc::Checkbox("Visible Check", &cfg::esp::visible_check);
+        ImGui::TextDisabled("  Green: can be hit. Red: behind cover.");
     }
 
     void Render_2() {
