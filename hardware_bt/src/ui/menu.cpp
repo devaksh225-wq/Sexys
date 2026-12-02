@@ -5,6 +5,7 @@
 
 #define IMGUI_DEFINE_MATH_OPERATORS
 #include "menu.hpp"
+#include "inx/inx_menu.hpp"
 #include "bar.hpp"
 #include "whitecloud_widgets.hpp"
 #include "imgui.h"
@@ -1038,7 +1039,11 @@ namespace ui::menu {
             return;
         }
 
-        // Render KernelSRC main menu
-        Rendering(nullptr);
+        // The menu itself: InvisibleX's panel (SourceMenu.h.bak), with this
+        // binary's functions in it. See src/ui/inx/inx_menu.hpp. The old
+        // Rendering() window is left in the file but no longer drawn --
+        // kept rather than deleted so its layout can still be referred to
+        // if something is found missing from the port.
+        inx::RenderPanel();
     }
 }
