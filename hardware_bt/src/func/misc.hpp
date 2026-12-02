@@ -15,6 +15,7 @@
 // specific to Collider's hit redirection, not these simple memory
 // patches, same as hook.h itself does not breakpoint them either.
 #include "../other/memory.hpp"
+#include "weapon_recoil.hpp"
 #include "../game/Offsets.h"
 #include "../game/data.hpp"
 #include <atomic>
@@ -60,15 +61,10 @@ class Controller {
     }
 
     void update_no_recoil(uint64_t local, bool on) {
-        if (!on || !valid(local)) return;
-        // Exact chain from hook.h: invMgr -> activeItem -> wcomp -> float 0.
-        uint64_t invMgr = rpm<uint64_t>(local + Offsets::InventoryManager);
-        if (!valid(invMgr)) return;
-        uint64_t activeItem = rpm<uint64_t>(invMgr + Offsets::Item);
-        if (!valid(activeItem)) return;
-        uint64_t wcomp = rpm<uint64_t>(activeItem + Offsets::WeaponComponent);
-        if (!valid(wcomp)) return;
-        wpm<float>(wcomp + Offsets::NoRecoil, 0.0f);
+        if (!on) return;
+        // hook.h's chain, now in func/weapon_recoil.hpp so Silent Collider
+        // can apply the same suppression without a second copy of it.
+        weapon::zero_recoil(local);
     }
 
     void update_no_reload(uint64_t local, bool on) {

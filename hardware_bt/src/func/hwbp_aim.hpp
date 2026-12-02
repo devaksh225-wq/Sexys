@@ -1,6 +1,7 @@
 #pragma once
 #include "hwbp_aim_control.hpp"
 #include "breakpoint_capture.hpp"
+#include "weapon_recoil.hpp"
 #include "../game/math.hpp"
 #include <atomic>
 #include <thread>
@@ -46,6 +47,8 @@ struct Status {
 class Controller {
     std::mutex mutex_;
     Settings settings_{};
+    // Last time Silent Collider's movement-spread suppression was written.
+    long long last_recoil_ms_=0;
     Status status_{};
     std::atomic<bool> running_{true};
     std::thread worker_;
@@ -299,6 +302,29 @@ class Controller {
         std::array<float,3> dir_y{};
         if(!bp_capture::direction_between({origin.x,origin.y,origin.z},{target_y.x,target_y.y,target_y.z},dir_y)){
             target_wait(settings,pid,base,status,"Invalid silent-collider ray direction");return;
+        }
+
+        // Silent Collider is engaging this poll, so take the game's
+        // movement spread out of the shot. This is the fix for "standing
+        // still every bullet hits, moving and firing they go wide": the
+        // redirect was already landing in both cases, and the spread the
+        // game adds while the player moves was being applied on top of it.
+        // See func/weapon_recoil.hpp -- it is hook.h's own chain and value,
+        // and it touches the weapon's recoil float only, never the aim
+        // rotation or the ray direction, so the aim stays breakpoint-only
+        // with no fallback.
+        //
+        // Throttled to ~60Hz on purpose: this poll runs every 500us and the
+        // float only has to be zero by the time the game next reads it, so
+        // writing it 2000 times a second would be four-deep pointer walks
+        // through the driver for nothing.
+        if(settings.y){
+            const long long now_ms=std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now().time_since_epoch()).count();
+            if(now_ms-last_recoil_ms_>=16){
+                last_recoil_ms_=now_ms;
+                weapon::zero_recoil(local);
+            }
         }
 
         // Camera origin anchor: in third-person view, using the true camera origin

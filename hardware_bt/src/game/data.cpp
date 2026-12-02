@@ -408,6 +408,7 @@ namespace data {
     TouchFrame touchFrame;
 
     std::atomic<int>         player_count{0};
+    std::atomic<uint64_t>   players_published_ms{0};
 
     static std::atomic<bool> g_run{false};
     static std::thread       g_thread;
@@ -879,6 +880,9 @@ namespace data {
             std::lock_guard<std::mutex> lk(players_mutex);
             touchFrame = {viewMatrix, touchSampleTime, touchFrame.sequence+1};
             players = std::move(tmp);
+            players_published_ms.store((uint64_t)std::chrono::duration_cast<
+                std::chrono::milliseconds>(std::chrono::steady_clock::now()
+                    .time_since_epoch()).count(), std::memory_order_release);
         } else {
             s_empty_streak++;
             // Only clear player list if empty for 6 consecutive frames (~100ms)

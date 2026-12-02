@@ -77,7 +77,32 @@ namespace func::esp {
     }
 
     inline void draw() {
-        if (!cfg::esp::box && !cfg::esp::name && !cfg::esp::health && !cfg::esp::distance && !cfg::esp::line) return;
+        // Every per-player ESP toggle, not just five of them. This used to
+        // test box/name/health/distance/line only, so turning those off and
+        // leaving skeleton (or weapon, bot tag, tracer, info bar, head dot)
+        // on made the whole of ESP silently draw nothing -- the toggle was
+        // on in the menu and had no effect at all.
+        if (!cfg::esp::box && !cfg::esp::name && !cfg::esp::health &&
+            !cfg::esp::distance && !cfg::esp::line && !cfg::esp::skeleton &&
+            !cfg::esp::weapon && !cfg::esp::bot_tag && !cfg::esp::tracer &&
+            !cfg::esp::info_bar && !cfg::esp::head_dot) return;
+
+        // Refuse a list the scan thread has stopped refreshing. data.cpp
+        // clears `players` when it decides there is nothing to show, but a
+        // stalled scan never reaches that -- it just leaves the last list
+        // in place, and drawing it paints boxes over a match that has moved
+        // on. Same guard INX's DrawAll() applies to its published buffer,
+        // and the same 5s window.
+        {
+            const uint64_t published =
+                data::players_published_ms.load(std::memory_order_acquire);
+            if (published != 0) {
+                const uint64_t now = (uint64_t)std::chrono::duration_cast<
+                    std::chrono::milliseconds>(std::chrono::steady_clock::now()
+                        .time_since_epoch()).count();
+                if (now - published > 5000ULL) return;
+            }
+        }
 
         std::vector<PlayerData> snap;
         {
@@ -102,6 +127,13 @@ namespace func::esp {
         for (const auto& p : snap) {
             if (p.Head.x < 0 || p.Toe.x < 0) continue;
             if (p.curHP <= 0) continue;
+            // A NaN or infinite screen coord produces a box with no finite
+            // corner. ImGui happily takes it and the draw list ends up with
+            // geometry that smears across the frame -- which is the other
+            // half of what "ESP is not stable" looks like. Cheap to reject
+            // here, once, rather than in each of the draws below.
+            if (!std::isfinite(p.Head.x) || !std::isfinite(p.Head.y) ||
+                !std::isfinite(p.Toe.x)  || !std::isfinite(p.Toe.y)) continue;
 
             // hook.h's exact box math -- rawH is literally feet.y - head.y
             // in screen space, bh/bw/bx/by are derived from it with no

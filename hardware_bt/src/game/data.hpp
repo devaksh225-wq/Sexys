@@ -26,4 +26,10 @@ namespace data {
     extern TouchFrame touchFrame;
     
     extern std::atomic<int>        player_count;   // ✅ ADDED
+    // Monotonic ms at the last successful publish of `players`. ESP uses it
+    // to refuse to draw a list the scan thread has stopped refreshing --
+    // the clear() paths below only cover the scan deciding there is nothing
+    // to show, not the scan itself stalling, and a frozen list drawn over a
+    // live match is exactly what "ESP is not stable" looks like.
+    extern std::atomic<uint64_t>   players_published_ms;
 }
