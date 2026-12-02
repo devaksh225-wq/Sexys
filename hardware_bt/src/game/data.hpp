@@ -32,4 +32,9 @@ namespace data {
     // to show, not the scan itself stalling, and a frozen list drawn over a
     // live match is exactly what "ESP is not stable" looks like.
     extern std::atomic<uint64_t>   players_published_ms;
+    // Address the view matrix lives at (IntPtrCam + Offsets::Matrix), published
+    // so the RENDER thread can re-read the matrix itself every frame instead of
+    // drawing with whatever the scan thread last sampled. Same role as INX's
+    // EspBuffer::camIC. 0 means not resolved yet.
+    extern std::atomic<uint64_t>   cameraMatrixBase;
 }

@@ -2,6 +2,9 @@
 #define IMGUI_DEFINE_MATH_OPERATORS
 #include "imgui.h"
 #include "../game/data.hpp"
+#include "../game/math.hpp"
+#include "../other/memory.hpp"
+#include "../game/Offsets.h"
 #include "../ui/cfg.hpp"
 #include "../ui/styles/styles.h"
 #include <cstdio>
@@ -76,6 +79,49 @@ namespace func::esp {
         dl->AddText(nullptr, cfg::esp::text_size, pos, IM_COL32_WHITE, txt);
     }
 
+    // ── Live view matrix, read on the RENDER thread ──────────
+    // This is the core of why ESP was unstable. The scan thread projected
+    // every position to screen space at ITS rate and ESP drew those stored
+    // pixels, so the moment the camera moved the boxes were drawing where
+    // the players had been one scan ago -- they lagged, then snapped. INX
+    // does not do that: its producer publishes WORLD positions and
+    // DrawAll() re-reads the view matrix and re-projects every frame.
+    //
+    // Same thing here: data:: publishes the address the matrix lives at,
+    // this reads it per frame, validates it, and the caller re-projects
+    // from the world positions. If the live read is not usable the scan
+    // thread's last good matrix is used instead, which is no worse than
+    // the old behaviour.
+    inline bool matrix_usable(const matrix& m) {
+        if (!std::isfinite(m.m11) || !std::isfinite(m.m22) ||
+            !std::isfinite(m.m33) || !std::isfinite(m.m44)) return false;
+        if (!std::isfinite(m.m41) || !std::isfinite(m.m42) ||
+            !std::isfinite(m.m44)) return false;
+        // Deliberately NOT "m44 != 0". In this projection the w term is
+        // x*m14 + y*m24 + z*m34 + m44, so a perspective matrix legitimately
+        // has m44 == 0 with m34 carrying w. Requiring m44 != 0 (which is
+        // what INX's own check does, against a differently-laid-out
+        // D3DMatrix) rejected every valid matrix here, the live read always
+        // failed, and the re-projection below silently never happened. The
+        // column test underneath is data.cpp's own is_valid_matrix rule and
+        // is the one that actually fits this layout.
+        if (fabsf(m.m44) > 1e6f || fabsf(m.m41) > 1e8f) return false;
+        const float col1 = fabsf(m.m11) + fabsf(m.m21) + fabsf(m.m31);
+        const float col2 = fabsf(m.m12) + fabsf(m.m22) + fabsf(m.m32);
+        const float col4 = fabsf(m.m14) + fabsf(m.m24) + fabsf(m.m34) + fabsf(m.m44);
+        return col1 > 0.05f && col2 > 0.05f && col4 > 0.05f;
+    }
+
+    inline bool live_view_matrix(matrix& out) {
+        if (!Offsets::Matrix) return false;
+        const uint64_t at = data::cameraMatrixBase.load(std::memory_order_acquire);
+        if (at <= 0x10000ULL) return false;
+        const matrix m = rpm<matrix>(at);
+        if (!matrix_usable(m)) return false;
+        out = m;
+        return true;
+    }
+
     inline void draw() {
         // Every per-player ESP toggle, not just five of them. This used to
         // test box/name/health/distance/line only, so turning those off and
@@ -124,7 +170,35 @@ namespace func::esp {
         ImVec2 screen(g_sw, g_sh);
         ImVec2 center(screen.x * 0.5f, screen.y * 0.5f);
 
-        for (const auto& p : snap) {
+        // One matrix for this frame: live if it reads cleanly, otherwise the
+        // scan thread's last good one.
+        matrix vm = data::viewMatrix;
+        const bool liveMatrix = live_view_matrix(vm);
+
+        for (auto& p : snap) {
+            // Re-project this player from world space on THIS thread, so the
+            // box, skeleton and text sit where the player is in the frame
+            // being drawn rather than where they were a scan ago. Only done
+            // when the live matrix read succeeded -- otherwise the scan
+            // thread's own projection below is already consistent with the
+            // matrix it used.
+            if (liveMatrix) {
+                if (p.headWorld != Vector3::Zero() && p.feetWorld != Vector3::Zero()) {
+                    // WorldToScreenPoint returns (-1,-1,-1) for a point
+                    // behind the camera, and the existing x<0 check below
+                    // culls on exactly that, so the result is taken either
+                    // way rather than second-guessed here.
+                    p.Head = WorldToScreenPoint(vm, p.headWorld);
+                    p.Toe  = WorldToScreenPoint(vm, p.feetWorld);
+                }
+                for (int b = 0; b < BONE_COUNT; ++b) {
+                    if (p.boneWorld[b] == Vector3::Zero()) { p.skelOk[b] = false; continue; }
+                    const Vector3 sb = WorldToScreenPoint(vm, p.boneWorld[b]);
+                    if (sb.x < 0.f) { p.skelOk[b] = false; continue; }
+                    p.skelBones[b] = sb;
+                    p.skelOk[b]    = true;
+                }
+            }
             if (p.Head.x < 0 || p.Toe.x < 0) continue;
             if (p.curHP <= 0) continue;
             // A NaN or infinite screen coord produces a box with no finite

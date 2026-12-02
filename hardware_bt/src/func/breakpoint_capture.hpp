@@ -106,7 +106,8 @@ struct State {
         }
         uint64_t info = 0;
         return driver->read(local + 0xE58, &info, sizeof(info)) && valid_pointer(info) &&
-            driver->read(info + 0x4C, &origin, sizeof(origin)) && std::isfinite(origin.x) &&
+            Offsets::startPos &&
+            driver->read(info + Offsets::startPos, &origin, sizeof(origin)) && std::isfinite(origin.x) &&
             std::isfinite(origin.y) && std::isfinite(origin.z);
     }
     void update_hw(double now) {

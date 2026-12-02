@@ -23,6 +23,7 @@ struct PlayerData {
     Vector3  Head;        // topo do box (screen)
     Vector3  Toe;         // base do box (screen)
     Vector3  headWorld;   // world pos of head (bone::Head)
+    Vector3  feetWorld;   // world pos of feet -- box base, in WORLD space
     Vector3  spineWorld;  // world pos of spine (bone::Spine)
     Vector3  neckWorld;   // world pos of neck (interpolated)
     bool     isKnocked;
@@ -40,15 +41,22 @@ struct PlayerData {
     // (best-effort, non-rejecting -- a missing limb just isn't drawn,
     // same as hook.h's own ok[b] check).
     Vector3  skelBones[BONE_COUNT];
+    // The same bones in WORLD space. ESP re-projects from these on the
+    // render thread with a live view matrix, so boxes and skeletons track
+    // the camera at frame rate instead of at the scan rate (which is what
+    // made them lag and jump whenever the camera moved). skelBones above
+    // stays as the scan thread's own projection for anything that still
+    // wants a ready-made screen position.
+    Vector3  boneWorld[BONE_COUNT];
     bool     skelOk[BONE_COUNT];
 
     PlayerData()
         : addr(0), Head(Vector3::Zero()), Toe(Vector3::Zero()),
-          headWorld(Vector3::Zero()), spineWorld(Vector3::Zero()), neckWorld(Vector3::Zero()),
+          headWorld(Vector3::Zero()), feetWorld(Vector3::Zero()), spineWorld(Vector3::Zero()), neckWorld(Vector3::Zero()),
           isKnocked(false), isVisible(false), isBot(false), distance(0.f), curHP(0), maxHP(200), weaponType(-1)
     {
         name[0] = 0;
-        for (int i = 0; i < BONE_COUNT; i++) { skelBones[i] = Vector3::Zero(); skelOk[i] = false; }
+        for (int i = 0; i < BONE_COUNT; i++) { skelBones[i] = Vector3::Zero(); boneWorld[i] = Vector3::Zero(); skelOk[i] = false; }
     }
 
     // Aim point for the selected bone. Head carries hook.h's literal

@@ -150,7 +150,17 @@ class Controller {
         // (see AimContext for the full reasoning).
         aim_context_.add(local+0xE58);aim_context_.add(local+0xE60);
         aim_context_.add(info);aim_context_.add(adjusted);
-        return info&&driver->read(info+0x4C,&origin,sizeof(origin))&&finite(origin)&&origin!=Vector3::Zero();
+        // Offsets::startPos, not a hardcoded 0x4C. The panel supplies this
+        // field (as AmmoBase) and ServerOffsets treats it as critical, so
+        // it is always set at runtime -- but this read used the literal
+        // while aim_silent.hpp and silent.hpp both used the configured
+        // value. If the build's real startPos is not 0x4C, this read was
+        // taking the ray origin from the wrong field, and a fixed
+        // positional error in the origin turns into a LARGE angular error
+        // at close range and a small one far away. That is exactly the
+        // reported "close range misses a lot, long range is fine".
+        if(!Offsets::startPos) return false;
+        return info&&driver->read(info+Offsets::startPos,&origin,sizeof(origin))&&finite(origin)&&origin!=Vector3::Zero();
     }
     bool clear_point(unsigned point,paradise_bp_record record) {
         if(driver->selected_backend()!=3)return driver->aim_hwbp_write(point,nullptr,nullptr,0);

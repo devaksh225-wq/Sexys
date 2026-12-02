@@ -409,6 +409,7 @@ namespace data {
 
     std::atomic<int>         player_count{0};
     std::atomic<uint64_t>   players_published_ms{0};
+    std::atomic<uint64_t>   cameraMatrixBase{0};
 
     static std::atomic<bool> g_run{false};
     static std::thread       g_thread;
@@ -651,6 +652,10 @@ namespace data {
                 Camera = candidate;
                 IntPtrCam = intPtr;
                 viewMatrix = vm;
+                // Published so ESP can re-read the matrix on the render
+                // thread (see data.hpp).
+                cameraMatrixBase.store(intPtr + Offsets::Matrix,
+                                       std::memory_order_release);
                 touchSampleTime = std::chrono::steady_clock::now();
                 matrix_valid = true;
                 return true;
@@ -828,12 +833,19 @@ namespace data {
             // Head/Spine/Feet are required above but every other limb here
             // is optional, matching hook.h's own ok[b] check.
             Vector3 skelScreen[BONE_COUNT];
+            Vector3 skelWorld[BONE_COUNT];
+            for (int b = 0; b < BONE_COUNT; b++) skelWorld[b] = Vector3::Zero();
             bool    skelOk[BONE_COUNT] = {};
             auto readBoneScreen = [&](int idx, uintptr_t offset) {
                 auto tf = GetPlayerBoneTF(enemy, offset);
                 if (!is_valid_ptr(tf)) return;
                 auto world = GetNodePosition(tf);
                 if (world == Vector3::Zero()) return;
+                // Kept in world space as well: ESP re-projects from this on
+                // the render thread so the skeleton tracks the camera at
+                // frame rate. The screen value below stays for whatever
+                // still reads a ready-made projection.
+                skelWorld[idx] = world;
                 auto screen = WorldToScreenPoint(viewMatrix, world);
                 if (screen.x < 0) return;
                 skelScreen[idx] = screen;
@@ -859,9 +871,10 @@ namespace data {
             pd.Head       = headScreen;
             pd.Toe        = feetScreen;
             pd.headWorld  = headWorld;
+            pd.feetWorld  = feetWorld;
             pd.spineWorld = spineWorld;
             pd.neckWorld  = neckWorld;
-            for (int b = 0; b < BONE_COUNT; b++) { pd.skelBones[b] = skelScreen[b]; pd.skelOk[b] = skelOk[b]; }
+            for (int b = 0; b < BONE_COUNT; b++) { pd.skelBones[b] = skelScreen[b]; pd.boneWorld[b] = skelWorld[b]; pd.skelOk[b] = skelOk[b]; }
             pd.isKnocked  = isKnocked;
             pd.isVisible  = (isVis == 1);
             pd.isBot      = isBot;
