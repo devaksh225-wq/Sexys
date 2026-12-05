@@ -1,4 +1,5 @@
 #include "release_log.hpp"
+#include "../../../src/ui/lumen/Panel.h"
 #include "Android_draw/draw.h"
 #include "font/font_data.hpp"
 #include "protect/oxorany.hpp"
@@ -161,6 +162,20 @@ bool ImGui_init() {
     io.FontDefault = fontMedium;
     io.Fonts->Build();
     ImGui::GetStyle().ScaleAllSizes(4.0f);
+
+    // The menu panel brings its own 18 font faces and packs its artwork into
+    // a custom rect in this same atlas, so it has to be set up here, after
+    // the fonts above and before anything uploads the texture. Its
+    // LoadArtwork() calls GetTexDataAsRGBA32() itself, which rebuilds the
+    // atlas with its faces included and then fills the artwork rect -- so
+    // nothing may call Fonts->Build() after this point or the artwork
+    // pixels would be dropped by the repack.
+    panel::SetConfigDirectory(oxorany("/data/local/tmp"));
+    panel::Initialize();
+    // Initialize() points io.FontDefault at its own body face; the rest of
+    // this overlay expects fontMedium, so hand it back. The panel never
+    // reads io.FontDefault -- it resolves an explicit face for every string.
+    io.FontDefault = fontMedium;
     
     ::g_Initialized = true;
     return true;

@@ -176,6 +176,7 @@ LOCAL_SRC_FILES := \
     ../src/protect/oxorany.cpp \
     ../src/protect/security.cpp \
     ../src/ui/menu.cpp \
+    ../src/ui/lumen/Panel.cpp \
     ../src/ui/bar.cpp \
     ../src/ui/widgets/widgets.cpp \
     ../src/ui/png/image.cpp \

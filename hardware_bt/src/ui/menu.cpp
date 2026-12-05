@@ -5,7 +5,7 @@
 
 #define IMGUI_DEFINE_MATH_OPERATORS
 #include "menu.hpp"
-#include "inx/inx_menu.hpp"
+#include "lumen/Panel.h"
 #include "bar.hpp"
 #include "whitecloud_widgets.hpp"
 #include "imgui.h"
@@ -1035,11 +1035,18 @@ namespace ui::menu {
             return;
         }
 
-        // The menu itself: InvisibleX's panel (SourceMenu.h.bak), with this
-        // binary's functions in it. See src/ui/inx/inx_menu.hpp. The old
-        // Rendering() window is left in the file but no longer drawn --
-        // kept rather than deleted so its layout can still be referred to
-        // if something is found missing from the port.
-        inx::RenderPanel();
+        // The menu itself: the Lumen panel (src/ui/lumen/), driven by the
+        // same pill/volume flag as before. SetExpanded() is a no-op when it
+        // is already headed that way, so calling it every frame is fine, and
+        // the panel runs its own fold/unfold animation from there.
+        //
+        // previewBackground=false: the standalone preview painted a
+        // wallpaper behind the panel, which over a live game would hide the
+        // match. It is also what pushed the draw list past 64k vertices.
+        panel::SetExpanded(ui::bar::g_open);
+        panel::Draw(false);
+        // The panel's "Close menu" button. Mapped to collapsing the menu
+        // rather than ending the process -- the preview app exited here.
+        if (panel::ExitRequested()) ui::bar::g_open = false;
     }
 }
