@@ -816,7 +816,13 @@ namespace data {
             auto umaSimple = rpm<uint64_t>(avatarMgr + Offsets::Avatar);
             if (!is_valid_ptr(umaSimple)) {chain.reject(offset_chain_debug::Avatar,enemy,umaSimple,Offsets::Avatar);continue;}
 
-            uint8_t isVis = rpm<uint8_t>(umaSimple + Offsets::Avatar_IsVisible);
+            // Only a real read when the licence actually sent the offset.
+            // With Avatar_IsVisible unset this used to read umaSimple+0 --
+            // the first byte of the avatar object's header -- and feed that
+            // to the Visible Check as if it meant something, which is why
+            // the red/green never matched cover.
+            const bool visKnown = (Offsets::Avatar_IsVisible != 0);
+            uint8_t isVis = visKnown ? rpm<uint8_t>(umaSimple + Offsets::Avatar_IsVisible) : 0;
             // Read the existing avatar visibility flag.
 
             auto umaData = rpm<uint64_t>(umaSimple + Offsets::Avatar_Data);
@@ -972,6 +978,7 @@ namespace data {
             for (int b = 0; b < BONE_COUNT; b++) { pd.skelBones[b] = skelScreen[b]; pd.boneWorld[b] = skelWorld[b]; pd.skelOk[b] = skelOk[b]; }
             pd.isKnocked  = isKnocked;
             pd.isVisible  = (isVis == 1);
+            pd.visibleKnown = visKnown;
             pd.isBot      = isBot;
             pd.distance   = dist;
             pd.curHP      = hp;

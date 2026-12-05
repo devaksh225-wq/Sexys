@@ -252,9 +252,23 @@ namespace func::esp {
             // physics raycast FUNCTION (address and signature) so a ray can
             // be cast per enemy, or a verified per-character LOS/"spotted"
             // field from the panel. Neither is guessed at here.
-            const ImU32 col_box = ix_box_color(
-                p.isKnocked, p.curHP, p.maxHP, p.distance,
-                p.isVisible ? col_box_visible : col_box_default);
+            // Visible Check: green when the engine reports the enemy as
+            // visible, red when it does not. Overrides the HP/distance
+            // gradient on purpose -- a second colour rule on top would
+            // muddy the one thing this colour exists to say.
+            //
+            // Gated on p.visibleKnown, which is false when the licence
+            // never sent Avatar_IsVisible. In that case the flag is a byte
+            // off the avatar object's header rather than a visibility
+            // answer, so the box keeps its normal colour instead of
+            // showing red/green noise, and the ESP page says so.
+            const bool visUsable = cfg::esp::visible_check && p.visibleKnown;
+            const ImU32 col_box = visUsable
+                ? ImGui::ColorConvertFloat4ToU32(p.isVisible ? cfg::esp::visible_yes
+                                                             : cfg::esp::visible_no)
+                : ix_box_color(p.isKnocked, p.curHP, p.maxHP, p.distance,
+                               (p.visibleKnown && p.isVisible) ? col_box_visible
+                                                               : col_box_default);
 
             if (cfg::esp::box) {
                 // hook.h's exact box style: a plain white outline rect first,

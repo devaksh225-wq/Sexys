@@ -4,6 +4,7 @@
 #include "cfg.hpp"
 #include "func/volume_key.hpp"
 #include "game/data.hpp"
+#include "lumen/Panel.h"
 #include "imgui.h"
 #include "imgui_internal.h"
 #include <cmath>
@@ -57,21 +58,39 @@ namespace ui::bar {
 
         ImDrawList* fg = ImGui::GetForegroundDrawList();
 
-        // White Pill Background
-        fg->AddRectFilled(
-            {pxx - 95.0f * island_sz - island_width_val * island_sz, 35.0f * island_sz},
-            {pxx + 95.0f * island_sz + island_width_val * island_sz, 35.0f * island_sz + island_height_f},
-            ImColor(225, 225, 225, 255),
-            200.0f, 0
-        );
+        // ── Pill, in the menu's palette ──────────────────────
+        // This used to be a flat #E1E1E1 slab with a hard 3.3px pure-white
+        // border and saturated red/green numbers, which looked wrong in
+        // front of the dark glass panel. It now takes its colours from the
+        // live menu theme (panel::CurrentColors) and is built the same way
+        // the panel's surfaces are: stacked translucent shadow rects, the
+        // panel fill, then a hairline border -- so switching theme or
+        // light/dark moves the pill with it.
+        const panel::Colors pc = panel::CurrentColors();
+        auto withAlpha = [](unsigned col, int a) {
+            return (ImU32)((col & ~IM_COL32_A_MASK) | ((ImU32)a << IM_COL32_A_SHIFT));
+        };
+        const ImVec2 pillA{pxx - 95.0f * island_sz - island_width_val * island_sz, 35.0f * island_sz};
+        const ImVec2 pillB{pxx + 95.0f * island_sz + island_width_val * island_sz, 35.0f * island_sz + island_height_f};
+        const float  pillR = island_height_f * 0.5f;
 
-        // White Pill Border
-        fg->AddRect(
-            {pxx - 95.0f * island_sz - island_width_val * island_sz, 35.0f * island_sz},
-            {pxx + 95.0f * island_sz + island_width_val * island_sz, 35.0f * island_sz + island_height_f},
-            ImColor(255, 255, 255, 255),
-            200.0f, 0, 3.3f
-        );
+        // Soft shadow: four rects, faintest outermost -- the panel's own
+        // SM_SoftShadow shape, which is what makes it sit on the screen
+        // instead of being pasted onto it.
+        for (int i = 4; i >= 1; --i) {
+            const float o = (float)i * 3.0f * island_sz;
+            const int   a = (int)(10.0f - i * 1.6f);
+            if (a <= 0) continue;
+            fg->AddRectFilled({pillA.x - o, pillA.y - o}, {pillB.x + o, pillB.y + o},
+                              IM_COL32(0, 0, 0, a), pillR + o);
+        }
+        fg->AddRectFilled(pillA, pillB, withAlpha(pc.panel, 242), pillR);
+        fg->AddRect(pillA, pillB, withAlpha(pc.line, 200), pillR, 0, 1.4f * island_sz);
+        // One accent hairline along the top edge, the same cue the panel
+        // uses on its own lens.
+        fg->AddLine({pillA.x + pillR, pillA.y + 1.4f * island_sz},
+                    {pillB.x - pillR, pillA.y + 1.4f * island_sz},
+                    withAlpha(pc.accent, 90), 1.2f * island_sz);
 
         // Text Display inside Island -- the number readout is gated by
         // counter_enabled, but the pill and its close label are not, so
@@ -82,21 +101,21 @@ namespace ui::bar {
             fg->AddText(NULL, font_sz,
                 ImVec2(pxx - (textSize_play.x * 0.5f) - (player_pos_wc.beg) * island_sz,
                        (74.0f) * island_sz - (textSize_play.y * 0.5f)),
-                ImColor(255, 0, 0, 255), play.c_str());
+                withAlpha(pc.accent, 255), play.c_str());
 
             ImVec2 textSize_bot = ImGui::GetFont()->CalcTextSizeA(font_sz, FLT_MAX, -1, bot.c_str(), NULL, NULL);
             fg->AddText(NULL, font_sz,
                 ImVec2(pxx - (textSize_bot.x * 0.5f) + (player_pos_wc.beg) * island_sz,
                        (74.0f) * island_sz - (textSize_bot.y * 0.5f)),
-                ImColor(0, 255, 0, 240), bot.c_str());
+                withAlpha(pc.muted, 235), bot.c_str());
         } else if (logo.beg > 5.0f) {
-            std::string bynh = "InvisibleX";
+            std::string bynh = "Hardware BT";
             float font_sz = (logo.beg) * island_sz;
             ImVec2 textSize_bynh = ImGui::GetFont()->CalcTextSizeA(font_sz, FLT_MAX, -1, bynh.c_str(), NULL, NULL);
             fg->AddText(NULL, font_sz,
                 ImVec2(pxx - (textSize_bynh.x * 0.5f),
                        (73.5f) * island_sz - (textSize_bynh.y * 0.5f)),
-                ImColor(30, 144, 255), bynh.c_str());
+                withAlpha(pc.text, 240), bynh.c_str());
         }
 
         // Exact Click Touch Region Window - sized precisely to the pill to avoid overlapping menu
@@ -167,27 +186,44 @@ namespace ui::bar {
         float rounding = w * 0.5f;
 
         ImDrawList* fg = ImGui::GetForegroundDrawList();
-        fg->AddRectFilled(tl, br, ImColor(225, 225, 225, 255), rounding, 0);
-        fg->AddRect(tl, br, ImColor(255, 255, 255, 255), rounding, 0, 3.3f);
+
+        // Same palette and the same build-up as the horizontal pill above,
+        // so the two HUD styles match the menu and each other.
+        const panel::Colors pc = panel::CurrentColors();
+        auto withAlpha = [](unsigned col, int a) {
+            return (ImU32)((col & ~IM_COL32_A_MASK) | ((ImU32)a << IM_COL32_A_SHIFT));
+        };
+        for (int i = 4; i >= 1; --i) {
+            const float o = (float)i * 3.0f * island_sz;
+            const int   a = (int)(10.0f - i * 1.6f);
+            if (a <= 0) continue;
+            fg->AddRectFilled({tl.x - o, tl.y - o}, {br.x + o, br.y + o},
+                              IM_COL32(0, 0, 0, a), rounding + o);
+        }
+        fg->AddRectFilled(tl, br, withAlpha(pc.panel, 242), rounding, 0);
+        fg->AddRect(tl, br, withAlpha(pc.line, 200), rounding, 0, 1.4f * island_sz);
+        fg->AddLine({tl.x + rounding * 0.4f, tl.y + 1.4f * island_sz},
+                    {br.x - rounding * 0.4f, tl.y + 1.4f * island_sz},
+                    withAlpha(pc.accent, 90), 1.2f * island_sz);
 
         if (cfg::hud::counter_enabled && !g_open) {
             float font_sz = 32.0f * island_sz;
             ImVec2 ts_play = ImGui::GetFont()->CalcTextSizeA(font_sz, FLT_MAX, -1, play.c_str(), NULL, NULL);
             fg->AddText(NULL, font_sz,
                 ImVec2(pxx - ts_play.x * 0.5f, tl.y + h * 0.28f - ts_play.y * 0.5f),
-                ImColor(255, 0, 0, 255), play.c_str());
+                withAlpha(pc.accent, 255), play.c_str());
 
             ImVec2 ts_bot = ImGui::GetFont()->CalcTextSizeA(font_sz, FLT_MAX, -1, bot.c_str(), NULL, NULL);
             fg->AddText(NULL, font_sz,
                 ImVec2(pxx - ts_bot.x * 0.5f, tl.y + h * 0.72f - ts_bot.y * 0.5f),
-                ImColor(0, 255, 0, 240), bot.c_str());
+                withAlpha(pc.muted, 235), bot.c_str());
         } else if (g_open) {
-            std::string bynh = "InvisibleX";
+            std::string bynh = "Hardware BT";
             float font_sz = 22.0f * island_sz;
             ImVec2 ts = ImGui::GetFont()->CalcTextSizeA(font_sz, FLT_MAX, -1, bynh.c_str(), NULL, NULL);
             fg->AddText(NULL, font_sz,
                 ImVec2(pxx - ts.x * 0.5f, tl.y + h * 0.5f - ts.y * 0.5f),
-                ImColor(30, 144, 255), bynh.c_str());
+                withAlpha(pc.text, 240), bynh.c_str());
         }
 
         // Volume style has no tap target: in this mode the menu opens and

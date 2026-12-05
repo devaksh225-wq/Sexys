@@ -9,6 +9,8 @@
 #include "../../func/hwbp_aim.hpp"
 #include "../../func/misc.hpp"
 #include "../cfg.hpp"
+#include "../../game/data.hpp"
+#include "../../game/Offsets.h"
 #include "ix_features.h"
 
 #define STB_IMAGE_STATIC
@@ -28,6 +30,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <system_error>
 #include <vector>
 
@@ -1317,39 +1320,98 @@ void Stat(Rect r, float y, const char* key, const char* value, bool highlight = 
 // through the mirror above.
 
 void HomePage() {
-    const Rect session = Column(0), active = Column(1), runtime = Column(2);
-    Card(session, "Session", "SESSION");
-    Card(active,  "Active",  "ENABLED");
+    const Rect account = Column(0), capture = Column(1), runtime = Column(2);
+    Card(account, "Account", "LICENCE");
+    Card(capture, "Capture", "RECORD");
     Card(runtime, "Runtime", "STATUS");
 
-    Stat(session, session.a.y + 65,  "Build",   "Hardware BT");
-    Stat(session, session.a.y + 103, "Target",  "Free Fire MAX");
-    Stat(session, session.a.y + 141, "Offsets", "From licence", true);
-    Stat(session, session.a.y + 179, "Aim",     "Breakpoint", true);
+    // Account: the same lines the old Home tab showed, from cfg::account
+    // (filled in main.cpp from the auth result). Nothing here describes how
+    // offsets are delivered or how the licence works -- that was removed.
+    char devices[32], days[32];
+    std::snprintf(devices, sizeof(devices), "%d / %d",
+                  cfg::account::devices_used, cfg::account::devices_max);
+    std::snprintf(days, sizeof(days), "%d", cfg::account::days_remain);
+    Stat(account, account.a.y + 65,  "Seller",  cfg::account::seller_name.c_str(), true);
+    Stat(account, account.a.y + 103, "Expiry",  cfg::account::expiry_date.c_str(), true);
+    Stat(account, account.a.y + 141, "Days left", days);
+    Stat(account, account.a.y + 179, "Status",  cfg::account::status.c_str());
+    Stat(account, account.a.y + 217, "Devices", devices);
+    Stat(account, account.a.y + 255, "Key",     cfg::account::license_key.c_str());
 
-    char bone[24];
-    static const char* kBoneNames[5] = {"Head", "Neck", "Chest", "Body", "Legit"};
-    std::snprintf(bone, sizeof(bone), "%s", kBoneNames[hw.bone < 0 || hw.bone > 4 ? 0 : hw.bone]);
-    Stat(active, active.a.y + 65,  "Aimbot",          hw.aimbot ? "On" : "Off", hw.aimbot);
-    Stat(active, active.a.y + 103, "Silent Collider", hw.collider ? "On" : "Off", hw.collider);
-    Stat(active, active.a.y + 141, "Target bone",     bone, true);
-    Stat(active, active.a.y + 179, "ESP box",         cfg::esp::box ? "On" : "Off", cfg::esp::box);
-    Stat(active, active.a.y + 217, "Visible check",   cfg::esp::visible_check ? "On" : "Off", cfg::esp::visible_check);
+    // Capture: the exact commands the old Record section used, unchanged.
+    // screenrecord is started detached so the UI thread never blocks on it,
+    // and stopped with the same SIGINT pkill so the file is finalised
+    // rather than truncated.
+    static int  recordSeconds = 30;
+    static bool recording = false;
+    static double recordStarted = 0.0;
 
+    Slider("rec_len", Rect(capture.a.x + 18, capture.a.y + 61, kThird - 36, 33),
+           "Duration", recordSeconds, 5, 600, "s");
+
+    if (Button("rec_start", Rect(capture.a.x + 17, capture.a.y + 112, kThird - 34, 37),
+        recording ? "Recording..." : "Start recording",
+        recording ? colors.muted : colors.accent, !recording)) {
+        if (!recording) {
+            recording = true;
+            recordStarted = ImGui::GetTime();
+            std::thread([](int seconds) {
+                char cmd[128];
+                std::snprintf(cmd, sizeof(cmd),
+                    "screenrecord --time-limit %d /sdcard/Record.mp4 &", seconds);
+                std::system(cmd);
+            }, recordSeconds).detach();
+            Notify("Recording started");
+        }
+    }
+    if (Button("rec_stop", Rect(capture.a.x + 17, capture.a.y + 157, kThird - 34, 37),
+        "Stop recording", colors.muted, false)) {
+        std::system("pkill -l SIGINT screenrecord");
+        recording = false;
+        Notify("Recording stopped");
+    }
+    if (Button("rec_shot", Rect(capture.a.x + 17, capture.a.y + 202, kThird - 34, 37),
+        "Screenshot", colors.muted, false)) {
+        std::system("screencap -p /sdcard/Screenshot.png");
+        Notify("Saved /sdcard/Screenshot.png");
+    }
+    // screenrecord stops itself at the limit, so the button label has to
+    // stop lying once that moment passes.
+    if (recording && ImGui::GetTime() - recordStarted >= (double)recordSeconds) recording = false;
+
+    char remaining[40];
+    if (recording) {
+        const int left = recordSeconds - (int)(ImGui::GetTime() - recordStarted);
+        std::snprintf(remaining, sizeof(remaining), "%ds left", left < 0 ? 0 : left);
+    } else {
+        std::snprintf(remaining, sizeof(remaining), "Idle");
+    }
+    Stat(capture, capture.a.y + 252, "State", remaining, recording);
+    Text(capture.a + ImVec2(18, 278), 11.f, colors.quiet, "/sdcard/Record.mp4");
+    Text(capture.a + ImVec2(18, 296), 11.f, colors.quiet, "/sdcard/Screenshot.png");
+
+    // Runtime + the exit button.
     const ImGuiIO& io = ImGui::GetIO();
-    char fps[24], res[40], fovText[24];
-    std::snprintf(fps, sizeof(fps), "%.0f FPS", io.Framerate);
+    char fps[24], res[40];
+    std::snprintf(fps, sizeof(fps), "%.0f", io.Framerate);
     std::snprintf(res, sizeof(res), "%.0f x %.0f", io.DisplaySize.x, io.DisplaySize.y);
-    std::snprintf(fovText, sizeof(fovText), "%d px", hw.fov);
-    Stat(runtime, runtime.a.y + 65,  "Renderer",    "GLES3 . ImGui");
-    Stat(runtime, runtime.a.y + 103, "Frame rate",  fps, true);
-    Stat(runtime, runtime.a.y + 141, "Resolution",  res);
-    Stat(runtime, runtime.a.y + 179, "FOV",         fovText);
-    Stat(runtime, runtime.a.y + 217, "Orientation", io.DisplaySize.x >= io.DisplaySize.y ? "Landscape" : "Portrait");
+    Stat(runtime, runtime.a.y + 65,  "FPS",         fps, true);
+    Stat(runtime, runtime.a.y + 103, "Resolution",  res);
+    Stat(runtime, runtime.a.y + 141, "Orientation",
+         io.DisplaySize.x >= io.DisplaySize.y ? "Landscape" : "Portrait");
+    Stat(runtime, runtime.a.y + 179, "Enemies",     std::to_string(data::player_count.load()).c_str());
 
-    CardFoot(session, "Offsets are delivered by the licence, not built in.");
-    CardFoot(active,  "What is switched on right now.");
-    CardFoot(runtime, "Live overlay figures.");
+    const ImU32 danger = Blend(IM_COL32(252, 127, 145, 255), IM_COL32(159, 43, 72, 255),
+                               visualMotion.light);
+    if (Button("exit_cheat", Rect(runtime.a.x + 17, runtime.b.y - 108, kThird - 34, 37),
+        "Exit cheat", danger, false)) {
+        std::exit(0);
+    }
+
+    CardFoot(account, "From your licence.");
+    CardFoot(capture, "Uses the device recorder.");
+    CardFoot(runtime, "Exit closes the overlay.");
 }
 
 void AimPage() {
@@ -1425,8 +1487,17 @@ void EspPage() {
 
     Toggle("esp_visible", Rect(extra.a.x + 18, extra.a.y + 61, kThird - 36, 34),
            "Visible Check", cfg::esp::visible_check);
-    Text(extra.a + ImVec2(18, 104), 12.f, colors.muted, "Green: can be hit.");
-    Text(extra.a + ImVec2(18, 122), 12.f, colors.muted, "Red: behind cover.");
+    if (Offsets::Avatar_IsVisible) {
+        Text(extra.a + ImVec2(18, 104), 12.f, colors.muted, "Green: can be hit.");
+        Text(extra.a + ImVec2(18, 122), 12.f, colors.muted, "Red: behind cover.");
+    } else {
+        // The licence did not send the visibility offset, so there is no
+        // flag to colour from. Saying so beats a toggle that looks on and
+        // changes nothing.
+        Text(extra.a + ImVec2(18, 104), 12.f, colors.accent, "Unavailable");
+        Text(extra.a + ImVec2(18, 122), 11.f, colors.muted, "Panel did not send");
+        Text(extra.a + ImVec2(18, 138), 11.f, colors.muted, "the IsVisible offset.");
+    }
     Slider("esp_range", Rect(extra.a.x + 18, extra.a.y + 152, kThird - 36, 33),
            "Max Range", hw.espRange, 1, 600, "m");
 
@@ -2107,6 +2178,21 @@ bool IsCollapsed() { return !menuOpen && reveal == 0.f; }
 // the host maps it to closing the menu, which must fire once per press and
 // not latch on forever.
 bool ExitRequested() { const bool v = exitRequested; exitRequested = false; return v; }
+
+// Live theme colours, so the top HUD can be drawn in the same palette as
+// the menu instead of clashing with it. Plain unsigned so Panel.h stays
+// free of an ImGui dependency.
+Colors CurrentColors() {
+    Colors c;
+    c.panel  = colors.surface;
+    c.card   = colors.card;
+    c.accent = colors.accent;
+    c.text   = colors.text;
+    c.muted  = colors.muted;
+    c.line   = colors.line;
+    c.light  = prefs.light ? 1u : 0u;
+    return c;
+}
 
 bool HitTest(float screenX, float screenY) {
     const ImVec2 size = ImGui::GetIO().DisplaySize;

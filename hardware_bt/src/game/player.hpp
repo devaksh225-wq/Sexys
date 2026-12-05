@@ -27,7 +27,12 @@ struct PlayerData {
     Vector3  spineWorld;  // world pos of spine (bone::Spine)
     Vector3  neckWorld;   // world pos of neck (interpolated)
     bool     isKnocked;
-    bool     isVisible; // Existing avatar flag; not line of sight.
+    bool     isVisible; // Engine avatar visibility flag; not line of sight.
+    // False when Offsets::Avatar_IsVisible was never supplied by the
+    // licence. The field above is then read from offset 0 of the avatar
+    // object -- the low byte of its header, i.e. nothing to do with
+    // visibility -- so anything colouring by it must check this first.
+    bool     visibleKnown;
     bool     isBot;
     float    distance;
     int      curHP;
@@ -53,7 +58,7 @@ struct PlayerData {
     PlayerData()
         : addr(0), Head(Vector3::Zero()), Toe(Vector3::Zero()),
           headWorld(Vector3::Zero()), feetWorld(Vector3::Zero()), spineWorld(Vector3::Zero()), neckWorld(Vector3::Zero()),
-          isKnocked(false), isVisible(false), isBot(false), distance(0.f), curHP(0), maxHP(200), weaponType(-1)
+          isKnocked(false), isVisible(false), visibleKnown(false), isBot(false), distance(0.f), curHP(0), maxHP(200), weaponType(-1)
     {
         name[0] = 0;
         for (int i = 0; i < BONE_COUNT; i++) { skelBones[i] = Vector3::Zero(); boneWorld[i] = Vector3::Zero(); skelOk[i] = false; }
